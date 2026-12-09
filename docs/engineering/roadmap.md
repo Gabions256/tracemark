@@ -2,7 +2,7 @@
 
 Tracemark helps a developer check software, including software an AI agent just edited, without asking that agent whether it succeeded. The check has to be local, repeatable, and labelled with how it was established.
 
-This roadmap is the sequence for that. It is not permission to build every phase in one change. One reviewable milestone at a time. Package version on this branch: **0.5.0**. Index schema: **4**.
+This roadmap is the sequence for that. It is not permission to build every phase in one change. One reviewable milestone at a time. Package version on this branch: **0.5.0**. Index schema: **5**.
 
 ## How to read the statuses
 
@@ -129,13 +129,13 @@ Inspected 9 December 2026 (Africa/Kampala) via the GitHub API. Descriptions and 
 | Starting commit | `34f68b51af0754ef8ea02e89f0a6409381d0d81d` on `main`. Tag `v0.5.0` is `493ac85`. |
 | Branch | `cursor/foundation-evidence-21c2` |
 | Status | Implemented on this branch. Not released. Not merged. |
-| Package version | Still 0.5.0. Index schema 4. |
+| Package version | Still 0.5.0. Index schema 5 after the remediation below. |
 
 **What changed**
 
 - Rust path calls keep the path and link only when it equals the symbol's indexed owner. `Vec::new()` does not link to a project `fn new`. Review no longer treats that library call as a caller of a removed `fn new`.
-- Query commands refuse a stale index. An empty index says it is empty. `--allow-stale` is the explicit exception.
-- A corrupt or non-database index file is replaced. A locked file is not.
+- Query commands refuse a stale index. An index with no completed scan is refused as well, including a scanned-looking empty database that was only created or rebuilt. `--allow-stale` reads a completed scan and warns.
+- A corrupt or non-database index file is replaced. A locked file is not. A symlink is not. A second recovery does not delete the file the first one is replacing.
 - The desktop symbol view rescans before it reads one symbol.
 - Corpus tests cover nested imports, aliases, re-exports, dynamic `import()`, cycles, monorepo duplicate names, rename, delete, unsupported files and malformed syntax.
 
@@ -180,3 +180,82 @@ Change guard, architecture rules, test execution, evidence-report format beyond 
 **Release**
 
 Not ready to tag. The behaviour change is real, but the owner publishes releases by tagging, and this branch is not merged. Windows and macOS were not run here.
+
+### Milestone A remediation (same branch, after review)
+
+Starting point for this pass: `8fa5ef03263f360b86f588ce2d8786cecc0bc8f8`. The package version stays 0.5.0. Schema moves from 4 to 5.
+
+**Confirmed defects and what changed**
+
+- An index that had never been scanned, and a project with no supported files, both looked fresh. `scan_state` is written in the scan transaction. Query commands refuse until that row exists. A finished scan of an empty project can still be read. `--allow-stale` does not apply before the first scan, and it does apply to a finished scan that indexed zero files and has since gained files.
+- `Self::size()` inside `mod Cart` linked to a method `Cart.size`, because the module name was treated as an owner. `Self` now links only when the caller symbol is a method. A nested function inside a method stays unresolved. Type aliases and `use` aliases stay unresolved. `impl Trait for Type` is indexed under `Type`.
+- Corrupt-file replacement could delete a database another process was recovering, and it followed a symlink at `.tracemark` or `index.db`. Recovery takes `index.db.recovering` first. A lock waits one second and is returned as an error. A disk error replaces the file only when the file does not start with the SQLite header. Symlinks are refused and not deleted. Source files are not deletion targets.
+- `serde_json` 1.0.154, yanked serde 1.0.229, desktop `cookie` 0.18.2, `url` 2.5.8 and yanked `pin-project-lite` 0.2.17 failed cargo-deny. The lockfiles now use `serde_json` 1.0.157, `serde` / `serde_core` / `serde_derive` 1.0.230, `cookie` 0.18.3, `url` 2.5.9 (and its `form_urlencoded` 1.2.3) and `pin-project-lite` 0.2.19. No advisory was suppressed. Tauri was not upgraded. Paths are in the changelog.
+
+**Races that stay open**
+
+A freshness check and the query after it are two steps. A write in between is not seen. A scan reads each file once, so a write to a file not yet read, or already read, waits for the next scan. An ignore-file edit is seen on the next check. A crash can leave `index.db.recovering` for up to 30 seconds. A symlink swapped in after the check and before the open is not closed.
+
+**Checked on this machine**
+
+Linux, 10 December 2026 (Africa/Kampala). rustc 1.99.1 from `rust-toolchain.toml`, and rustc 1.90.0 for the floor.
+
+- `cargo fmt --all --check` passed.
+- `cargo clippy --workspace --all-targets --locked -- -D warnings` passed.
+- `cargo test --workspace --locked` passed.
+- `cargo +1.90 check --workspace --all-targets --locked` and `cargo +1.90 test --workspace --locked` passed.
+- `cargo deny check advisories bans licenses sources` with cargo-deny 0.20.2 (the version in the pinned GitHub Action) passed for the root lock and for `desktop/Cargo.toml`. No advisory id was added to an ignore list.
+- `RUSTDOCFLAGS=-D warnings cargo doc --workspace --no-deps --locked` passed.
+- In `desktop/`, `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings` and `cargo build --locked` passed on Linux after `cargo tauri icon` (tauri-cli 2.12.5). WebKitGTK 2.52.6 headers were present. The debug window started and the folder dialog opened. A typed path listed the sample directory. The Open button was not activated by the automated click, so the indexed view and the incomplete-path warning were not seen in the window. The installer was not built. Windows and macOS builds are CI. The MCP check is the local JSON-RPC test; Claude Code and Codex were not connected.
+
+**Not a Milestone B report**
+
+JSON for `symbols`, `graph`, `explain` and `report` is unchanged in shape. Stale and unscanned results are exit code 1, stderr text, and empty stdout. Incomplete results are exit code 0, the same JSON, and a stderr warning (or a second MCP text block, or `skipped` on the desktop commands).
+
+### Pull request #21 — proposed order
+
+#21 is open on `fix-0.6.0-validation` at `09b1234`. #22 is this branch. Neither is merged by this change.
+
+1. Land #22 first. It is the foundation: path calls, schema 5, freshness, and the dependency audit.
+2. Rebase #21 onto that result. Do not rebase with a force-push unless the owner asks.
+3. Drop #21's corrupt-index code. Schema 5 already replaces a damaged file, and it also refuses locks and symlinks. Keeping both implementations would fight.
+4. Keep #21's Windows `CREATE_NO_WINDOW` flag on the git command (`0x08000000` in `changes.rs`). It stops a console window on the desktop app. It does not change analysis.
+5. Keep the Action change that edits only a comment whose author is the Action's own account (`github-actions[bot]` when `gh api user` fails). That stops the review from being written under someone else's name. It is an integrity fix, and it should be its own reviewed commit on top of #22.
+6. Keep the `description` and `repository` fields on the library crates. crates.io requires them. They do not change behaviour.
+7. Keep the four reports under `docs/reports/`. Where a report says Rust `Type::f()` is matched on the last name alone, leave that sentence as the finding against 0.5.0 and add one line that the correction is schema 5 / ADR 0010. Current README, guide and printed limitations must describe the corrected behaviour, which #22 already does. Do not copy the old limitation back into them.
+8. After that rebase, #21's diff should be the Windows flag, the Action comment owner, the crate metadata, the reports, and the JSX limitation if it is still true. Re-run fmt, clippy, tests and both cargo-deny jobs. Do not tag a release from either pull request until the owner says so.
+
+### Milestone B — implementation sequence
+
+Do not start this until the owner accepts the foundation. One pull request per block, in this order, each with tests that fail before the change. No test execution, no new languages, no desktop redesign, no paid API.
+
+**B1 — Change guard**
+
+1. Add a policy file, for example `.tracemark/policy.toml`, parsed in `tracemark-index` and not by the CLI on its own. Invalid policy is an error before any finding. Default when the file is absent: warnings only, and the output says no policy was configured.
+2. The policy names allowed paths, protected paths and exclusions. A rename is evaluated on both the old path and the new path. Protected beats allowed. Exclusion beats both. The same path must not be allowed and protected; that is a policy error.
+3. Compare the working tree with the trusted baseline the policy names (a git commit, default `HEAD`). Report additions, modifications, deletions and renames. A change to the policy file itself is a finding, even when the path would otherwise be allowed.
+4. Enforcement is off until the policy sets it. Warnings are the default. Enforcement is a non-zero exit, not a claim that the change is correct.
+5. Tests: missing file, broken syntax, overlapping rules, a rename into a protected path, a rename out of one, a policy edit, and an excluded path that is also protected.
+
+**B2 — Architecture guard**
+
+1. Use import edges the engine already stores. The first rules are TypeScript and JavaScript boundaries (for example "files under `src/ui` must not import `src/db`").
+2. Each finding names the rule, the import's file, line and column, and the evidence class already on that import (`StaticAnalysis` for a resolved relative import).
+3. Rust and Python imports are not resolved today. A rule about them is reported as not checked, with that limitation. It is not reported as passed.
+4. Tests: a violating import, an allowed import, an unresolved import that must not count as a pass, and a rule whose language the engine cannot check.
+
+**B3 — Test intelligence**
+
+1. For a changed file or symbol, list existing tests that might cover it. Start with JavaScript and TypeScript.
+2. Label each suggestion: linked (a call edge), inferred (a name match), filename heuristic, or unknown. Do not run the tests.
+3. Add a small set of fixtures with a hand-written label of which tests are relevant. Report precision and recall against those labels in the test output. A low score is a result, not something to hide by widening the heuristic.
+4. Tests: a direct call from a test, a name collision that must stay inferred, a filename-only match, and a change with no suggestion (unknown, not "no tests exist").
+
+**B4 — Versioned engineering evidence report**
+
+1. One struct in `tracemark-index`. JSON and Markdown are renderings of that struct, not two sources of truth.
+2. Fields: schema version, engine version, baseline identity, source-state identity, index freshness, changed files and symbols, dependency impact from the links that exist, scope findings, architecture findings, recommended tests, evidence classes, checks that were not run, and the analysis limitations.
+3. A git commit is not enough for a dirty tree. The source-state identity is the baseline commit plus a content hash of the changed files (and of untracked files the scan would see). Say when the tree is dirty. Do not pretend `HEAD` describes uncommitted bytes.
+4. When tests were not executed, the report says that in the body, not only in a footnote.
+5. Keep today's `report`, `review`, MCP and desktop commands working. This document is a new command or a new format flag, not a silent change to their JSON.
+6. Tests: a clean tree, a dirty tree, a stale index that must not be described as current, an unsupported check that is listed as not checked, and hostile text that is escaped in the Markdown.

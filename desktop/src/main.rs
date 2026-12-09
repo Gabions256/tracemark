@@ -41,18 +41,24 @@ async fn open_project(path: String, state: State<'_, Project>) -> Reply<ScanSumm
 struct Symbols {
     symbols: Vec<SymbolRow>,
     truncated: bool,
+    /// Paths the scan could not read. Empty when the result is complete.
+    skipped: Vec<String>,
 }
 
 /// Symbols whose name contains `query`, after rescanning changed files.
 #[tauri::command]
 async fn symbols(query: String, state: State<'_, Project>) -> Reply<Symbols> {
     with_index(&state, |index| {
-        index.scan()?;
+        let summary = index.scan()?;
         let query = query.trim();
         let mut symbols = index.symbols((!query.is_empty()).then_some(query), None)?;
         let truncated = symbols.len() > MAX_ITEMS;
         symbols.truncate(MAX_ITEMS);
-        Ok(Symbols { symbols, truncated })
+        Ok(Symbols {
+            symbols,
+            truncated,
+            skipped: summary.skipped,
+        })
     })
 }
 
@@ -61,6 +67,8 @@ struct Detail {
     symbol: SymbolRow,
     calls: Vec<Edge>,
     called_by: Vec<Edge>,
+    /// Paths the rescan could not read. The symbol itself was found.
+    skipped: Vec<String>,
 }
 
 /// One symbol and its direct calls in both directions.
@@ -69,7 +77,7 @@ async fn symbol_detail(id: String, state: State<'_, Project>) -> Reply<Detail> {
     with_index(&state, |index| {
         // Same as symbol search: do not describe a symbol from an index that
         // no longer matches the files.
-        index.scan()?;
+        let summary = index.scan()?;
         let symbol = index
             .find(&id)?
             .into_iter()
@@ -85,6 +93,7 @@ async fn symbol_detail(id: String, state: State<'_, Project>) -> Reply<Detail> {
             symbol,
             calls,
             called_by,
+            skipped: summary.skipped,
         })
     })
 }

@@ -50,7 +50,7 @@ pub const REDACTED: &str = "\"<redacted>\"";
 const CALLS: &str = "inferred from a unique name match; never verified";
 /// Rust path calls are not linked on the last name alone.
 const RUST_CALLS: &str =
-    "unique name; `Type::f` only when the path equals that symbol's indexed owner";
+    "unique name; `Type::f` only when the path equals that symbol's indexed owner; `Self::f` only from a method";
 
 static TYPESCRIPT: SyntaxAdapter = SyntaxAdapter {
     id: "typescript",

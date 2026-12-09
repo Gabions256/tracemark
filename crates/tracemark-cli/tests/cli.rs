@@ -4,6 +4,9 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
+
 #[test]
 fn changes_outside_a_git_repository_fails_cleanly() {
     let tmp = Path::new(env!("CARGO_TARGET_TMPDIR"));
@@ -274,4 +277,204 @@ fn a_stale_index_is_refused_unless_the_caller_allows_it() {
     let stdout = String::from_utf8_lossy(&allowed.stdout);
     assert!(stdout.contains("alpha"), "{stdout}");
     assert!(!stdout.contains("beta"), "{stdout}");
+
+    // JSON uses the same gate: a refusal prints no document, a warning stays on stderr.
+    for args in [
+        &["symbols", "list", "--json"][..],
+        &["graph", "dependencies", "--json"],
+        &["explain", "function", "alpha", "--json"],
+        &["report", "--format", "json"],
+    ] {
+        let refused = Command::new(env!("CARGO_BIN_EXE_tracemark"))
+            .args(args)
+            .arg("--project")
+            .arg(&root)
+            .output()
+            .unwrap();
+        assert_eq!(refused.status.code(), Some(1), "{args:?}");
+        assert!(
+            refused.stdout.is_empty(),
+            "{args:?} printed {}",
+            String::from_utf8_lossy(&refused.stdout)
+        );
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(stderr.contains("the index is stale"), "{args:?} {stderr}");
+    }
+}
+
+#[test]
+fn a_scanned_project_with_no_supported_files_can_be_queried() {
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cli-empty-scan");
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("README.md"), "notes\n").unwrap();
+    let scan = Command::new(env!("CARGO_BIN_EXE_tracemark"))
+        .args(["scan", "--json", "--project"])
+        .arg(&root)
+        .output()
+        .unwrap();
+    assert!(
+        scan.status.success(),
+        "{}",
+        String::from_utf8_lossy(&scan.stderr)
+    );
+    let summary: serde_json::Value = serde_json::from_slice(&scan.stdout).unwrap();
+    assert_eq!(summary["files"], 0);
+
+    let symbols = Command::new(env!("CARGO_BIN_EXE_tracemark"))
+        .args(["symbols", "list", "--json", "--project"])
+        .arg(&root)
+        .output()
+        .unwrap();
+    assert!(
+        symbols.status.success(),
+        "{}",
+        String::from_utf8_lossy(&symbols.stderr)
+    );
+    let listed: serde_json::Value = serde_json::from_slice(&symbols.stdout).unwrap();
+    assert_eq!(listed, serde_json::json!([]));
+
+    fs::write(root.join("a.ts"), "function added() {}\n").unwrap();
+    let allowed = Command::new(env!("CARGO_BIN_EXE_tracemark"))
+        .args(["symbols", "list", "--json", "--allow-stale", "--project"])
+        .arg(&root)
+        .output()
+        .unwrap();
+    assert!(
+        allowed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&allowed.stderr)
+    );
+    assert!(String::from_utf8_lossy(&allowed.stderr).contains("warning: the index is stale"));
+    let listed: serde_json::Value = serde_json::from_slice(&allowed.stdout).unwrap();
+    assert_eq!(listed, serde_json::json!([]));
+}
+
+#[test]
+fn a_replaced_index_is_not_readable_with_allow_stale() {
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cli-replaced");
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("a.ts"), "function alpha() {}\n").unwrap();
+    let scan = Command::new(env!("CARGO_BIN_EXE_tracemark"))
+        .args(["scan", "--project"])
+        .arg(&root)
+        .status()
+        .unwrap();
+    assert!(scan.success());
+    fs::write(root.join(".tracemark/index.db"), b"this is not sqlite").unwrap();
+
+    let refused = Command::new(env!("CARGO_BIN_EXE_tracemark"))
+        .args(["symbols", "list", "--allow-stale", "--json", "--project"])
+        .arg(&root)
+        .output()
+        .unwrap();
+    assert_eq!(refused.status.code(), Some(1));
+    assert!(refused.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("no completed scan"), "{stderr}");
+    assert_eq!(
+        fs::read(root.join("a.ts")).unwrap(),
+        b"function alpha() {}\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unreadable_directory_is_a_warning_on_a_current_query() {
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cli-unreadable");
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("a.ts"), "function alpha() {}\n").unwrap();
+    let hidden = root.join("hidden");
+    fs::create_dir(&hidden).unwrap();
+    fs::write(hidden.join("b.ts"), "function beta() {}\n").unwrap();
+    let mut blocked = fs::metadata(&hidden).unwrap().permissions();
+    blocked.set_mode(0o000);
+    fs::set_permissions(&hidden, blocked).unwrap();
+    struct Restore(std::path::PathBuf);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            if let Ok(meta) = fs::metadata(&self.0) {
+                let mut perms = meta.permissions();
+                perms.set_mode(0o755);
+                let _ = fs::set_permissions(&self.0, perms);
+            }
+        }
+    }
+    let _restore = Restore(hidden);
+
+    let scan = Command::new(env!("CARGO_BIN_EXE_tracemark"))
+        .args(["scan", "--project"])
+        .arg(&root)
+        .output()
+        .unwrap();
+    assert!(
+        scan.status.success(),
+        "{}",
+        String::from_utf8_lossy(&scan.stderr)
+    );
+    let symbols = Command::new(env!("CARGO_BIN_EXE_tracemark"))
+        .args(["symbols", "list", "--json", "--project"])
+        .arg(&root)
+        .output()
+        .unwrap();
+    assert!(
+        symbols.status.success(),
+        "{}",
+        String::from_utf8_lossy(&symbols.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&symbols.stderr);
+    assert!(stderr.contains("may be incomplete"), "{stderr}");
+    let stdout = String::from_utf8_lossy(&symbols.stdout);
+    assert!(stdout.contains("alpha"), "{stdout}");
+    assert!(!stdout.contains("beta"), "{stdout}");
+}
+
+#[cfg(unix)]
+#[test]
+fn mcp_says_when_a_rescan_could_not_read_a_path() {
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cli-mcp-unreadable");
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("a.ts"), "export function alpha() {}\n").unwrap();
+    let hidden = root.join("hidden");
+    fs::create_dir(&hidden).unwrap();
+    fs::write(hidden.join("b.ts"), "export function beta() {}\n").unwrap();
+    let mut blocked = fs::metadata(&hidden).unwrap().permissions();
+    blocked.set_mode(0o000);
+    fs::set_permissions(&hidden, blocked).unwrap();
+    struct Restore(std::path::PathBuf);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            if let Ok(meta) = fs::metadata(&self.0) {
+                let mut perms = meta.permissions();
+                perms.set_mode(0o755);
+                let _ = fs::set_permissions(&self.0, perms);
+            }
+        }
+    }
+    let _restore = Restore(hidden);
+
+    let replies = mcp_session(
+        &root,
+        &[
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"tracemark_symbols","arguments":{}}}"#,
+        ],
+    );
+    assert_eq!(replies[0]["result"]["isError"], false);
+    let content = replies[0]["result"]["content"].as_array().unwrap();
+    assert_eq!(content.len(), 2, "{content:?}");
+    let symbols: serde_json::Value =
+        serde_json::from_str(content[0]["text"].as_str().unwrap()).unwrap();
+    let names: Vec<_> = symbols["symbols"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|symbol| symbol["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["alpha"]);
+    let note = content[1]["text"].as_str().unwrap();
+    assert!(note.starts_with("Incomplete:"), "{note}");
+    assert!(note.contains("hidden"), "{note}");
 }

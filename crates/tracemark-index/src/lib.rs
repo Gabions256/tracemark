@@ -11,9 +11,9 @@ mod review;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use rusqlite::{params, Connection, Row, Transaction};
+use rusqlite::{params, Connection, OptionalExtension, Row, Transaction, TransactionBehavior};
 use serde::Serialize;
 use tracemark_domain::{fnv1a_hex, Capabilities, Evidence, FileAnalysis};
 use tracemark_parser::LanguageAdapter;
@@ -73,7 +73,14 @@ pub const IGNORE_FILE: &str = ".tracemarkignore";
 // 3: string defaults are redacted; rebuilding drops secrets stored by 2.
 // 4: calls store the Rust path qualifier (`Vec` in `Vec::new`). Rebuilding
 //    drops links that matched a qualified call on the last name alone.
-const SCHEMA_VERSION: i64 = 4;
+// 5: `scan_state` records that a scan committed. An empty database is then
+//    distinguishable from a scanned project that had no supported files.
+const SCHEMA_VERSION: i64 = 5;
+/// How long a second process waits for a lock before the error is returned.
+/// Longer than a momentary lock, shorter than hanging a query on a stuck writer.
+const BUSY_TIMEOUT: Duration = Duration::from_secs(1);
+/// A recovery lock older than this is treated as a crashed process and taken.
+const RECOVER_LOCK_MAX: Duration = Duration::from_secs(30);
 
 const SCHEMA: &str = "
 DROP TABLE IF EXISTS diagnostics;
@@ -81,6 +88,7 @@ DROP TABLE IF EXISTS calls;
 DROP TABLE IF EXISTS imports;
 DROP TABLE IF EXISTS symbols;
 DROP TABLE IF EXISTS files;
+DROP TABLE IF EXISTS scan_state;
 CREATE TABLE files (
     id INTEGER PRIMARY KEY,
     path TEXT NOT NULL UNIQUE,
@@ -134,6 +142,10 @@ CREATE TABLE diagnostics (
     col INTEGER NOT NULL
 );
 CREATE INDEX diagnostics_file ON diagnostics(file_id);
+CREATE TABLE scan_state (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    completed INTEGER NOT NULL
+);
 ";
 
 #[derive(Debug, Default, PartialEq, Eq, Serialize)]
@@ -169,9 +181,12 @@ pub struct IndexFreshness {
     /// Paths the walk could not read. The index may be incomplete even when
     /// `stale` is false: a scan skips those paths and says so.
     pub unreadable: Vec<String>,
-    /// Supported files stored by the last scan. Zero means the database is
-    /// empty (never scanned, or just replaced after damage or a schema change).
+    /// Supported files stored by the last scan. Zero with `scanned` means the
+    /// last scan found no supported files. Zero without `scanned` means the
+    /// database was created, replaced or rebuilt and has not been scanned.
     pub indexed_files: u64,
+    /// True after a scan transaction has committed on this database.
+    pub scanned: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -290,6 +305,7 @@ const LIMITATIONS: &[&str] = &[
     "`Unresolved` calls may target libraries, built-ins, or code reached dynamically.",
     "`x.f()` is linked only when the receiver is `this` or `self`. Other member calls stay `Unresolved`.",
     "Rust `Type::f()` is linked only when `Type` is the indexed owner of that symbol. Library paths (`Vec::new`), `use` aliases and longer paths (`crate::mod::f` when the owner is only `mod`) stay unresolved.",
+    "Rust `Self::f()` is linked only when the caller is a method and `f` has that method's owner. `Self` in a free function, a module function or a function nested inside a method stays unresolved.",
     "Rust calls written inside macros (`println!`, `assert!`, ...) are not seen at all.",
     "Python `K()` is not linked to class `K`: constructor calls stay `Unresolved`.",
     "String default values in signatures are shown as \"<redacted>\". Other defaults are shown as written.",
@@ -327,20 +343,23 @@ impl Index {
             return Err(Error(format!("{} is not a directory", root.display())));
         }
         let dir = root.join(INDEX_DIR);
+        // A symlink here would make the index write outside the project.
+        require_directory_or_absent(&dir)?;
         std::fs::create_dir_all(&dir)?;
         // Keeps the index out of the scanned project's version control.
         let ignore = dir.join(".gitignore");
         if !ignore.exists() {
             std::fs::write(ignore, "*\n")?;
         }
-        let (conn, version) = open_database(&dir.join("index.db"))?;
-        if version != SCHEMA_VERSION {
-            // shortcut: the index is a rebuildable cache, so a schema change
-            // drops it instead of migrating. Add real migrations once the
-            // index holds anything a rescan cannot recreate.
-            conn.execute_batch(SCHEMA)?;
-            conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
-        }
+        let db_path = dir.join("index.db");
+        require_regular_file_or_absent(&db_path)?;
+        require_regular_file_or_absent(&sibling(&db_path, "-wal"))?;
+        require_regular_file_or_absent(&sibling(&db_path, "-shm"))?;
+        let (mut conn, version) = open_database(&db_path)?;
+        // shortcut: the index is a rebuildable cache, so a schema change
+        // drops it instead of migrating. Add real migrations once the
+        // index holds anything a rescan cannot recreate.
+        ensure_schema(&mut conn, version)?;
         Ok(Self {
             conn,
             root: root.to_path_buf(),
@@ -419,6 +438,13 @@ impl Index {
         summary.imports = count("SELECT COUNT(*) FROM imports")?;
         summary.imports_resolved =
             count("SELECT COUNT(*) FROM imports WHERE target_file_id IS NOT NULL")?;
+        // Same transaction as the file rows, so a crash cannot leave an empty
+        // database marked as a finished scan, or a finished scan unmarked.
+        tx.execute(
+            "INSERT INTO scan_state (id, completed) VALUES (1, 1) \
+             ON CONFLICT(id) DO UPDATE SET completed = 1",
+            [],
+        )?;
         tx.commit()?;
         Ok(summary)
     }
@@ -453,6 +479,13 @@ impl Index {
         added.sort();
         changed.sort();
         removed.sort();
+        let scanned = self
+            .conn
+            .query_row("SELECT completed FROM scan_state WHERE id = 1", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .optional()?
+            .is_some_and(|completed| completed != 0);
         Ok(IndexFreshness {
             stale: !added.is_empty() || !changed.is_empty() || !removed.is_empty(),
             added,
@@ -460,6 +493,7 @@ impl Index {
             removed,
             unreadable: discovered.skipped,
             indexed_files,
+            scanned,
         })
     }
 
@@ -1010,7 +1044,7 @@ fn resolve(tx: &Transaction) -> Result<()> {
 
     let mut stmt = tx.prepare(
         "SELECT c.id, c.file_id, f.language, c.callee, c.form, c.qualifier, \
-         caller.qualified_name FROM calls c \
+         caller.qualified_name, caller.kind FROM calls c \
          JOIN files f ON f.id = c.file_id \
          LEFT JOIN symbols caller ON caller.id = c.caller_id",
     )?;
@@ -1023,21 +1057,25 @@ fn resolve(tx: &Transaction) -> Result<()> {
             r.get::<_, String>(4)?,
             r.get::<_, Option<String>>(5)?,
             r.get::<_, Option<String>>(6)?,
+            r.get::<_, Option<String>>(7)?,
         ))
     })?;
     let mut update =
         tx.prepare("UPDATE calls SET target_id = ?1, status = ?2, note = ?3 WHERE id = ?4")?;
     for row in rows {
-        let (id, file_id, language, callee, form, qualifier, caller_qn) = row?;
+        let (id, file_id, language, callee, form, qualifier, caller_qn, caller_kind) = row?;
         let empty = Vec::new();
         let named = candidates.get(&callee).unwrap_or(&empty);
         let (target, note) = pick(
             named,
-            file_id,
-            family(&language),
-            &form,
-            qualifier.as_deref(),
-            caller_qn.as_deref(),
+            Caller {
+                file_id,
+                family: family(&language),
+                form: &form,
+                qualifier: qualifier.as_deref(),
+                qualified_name: caller_qn.as_deref(),
+                kind: caller_kind.as_deref(),
+            },
             &callee,
         );
         let status = if target.is_some() {
@@ -1050,19 +1088,21 @@ fn resolve(tx: &Transaction) -> Result<()> {
     Ok(())
 }
 
-/// Links a call to a symbol only when the name leaves exactly one choice.
-fn pick<'a>(
-    named: &'a [Candidate],
+/// The call being linked, borrowed from the row just read.
+struct Caller<'a> {
     file_id: i64,
-    family: &str,
-    form: &str,
-    qualifier: Option<&str>,
-    caller_qn: Option<&str>,
-    callee: &str,
-) -> (Option<&'a str>, String) {
+    family: &'a str,
+    form: &'a str,
+    qualifier: Option<&'a str>,
+    qualified_name: Option<&'a str>,
+    kind: Option<&'a str>,
+}
+
+/// Links a call to a symbol only when the name leaves exactly one choice.
+fn pick<'a>(named: &'a [Candidate], call: Caller<'_>, callee: &str) -> (Option<&'a str>, String) {
     const NO_SYMBOL: &str = "no project symbol with this name (library, built-in or dynamic)";
-    let named: Vec<&Candidate> = named.iter().filter(|c| c.family == family).collect();
-    if form == "Member" {
+    let named: Vec<&Candidate> = named.iter().filter(|c| c.family == call.family).collect();
+    if call.form == "Member" {
         // `x.f()`: without the type of `x`, a name match is too weak to
         // report. `console.log()` would link to any project `log` method.
         let methods = named.iter().filter(|c| c.kind == "Method").count();
@@ -1073,13 +1113,13 @@ fn pick<'a>(
         };
         return (None, note);
     }
-    if form == "Path" {
+    if call.form == "Path" {
         // `Vec::new()` must not link to a project function named `new`.
-        return pick_path(&named, file_id, qualifier.unwrap_or(""), caller_qn, callee);
+        return pick_path(&named, &call, callee);
     }
     let fits: Vec<&Candidate> = named
         .into_iter()
-        .filter(|c| match form {
+        .filter(|c| match call.form {
             "Bare" => c.kind == "Function",
             "SelfMember" => c.kind == "Method",
             "New" => c.kind == "Class",
@@ -1089,7 +1129,7 @@ fn pick<'a>(
     let local: Vec<&Candidate> = fits
         .iter()
         .copied()
-        .filter(|c| c.file_id == file_id)
+        .filter(|c| c.file_id == call.file_id)
         .collect();
     match (local.as_slice(), fits.as_slice()) {
         ([one], _) => (
@@ -1115,18 +1155,19 @@ fn pick<'a>(
 /// Links `path::name` only when `path` is that symbol's indexed owner.
 fn pick_path<'a>(
     named: &[&'a Candidate],
-    file_id: i64,
-    qualifier: &str,
-    caller_qn: Option<&str>,
+    call: &Caller<'_>,
     callee: &str,
 ) -> (Option<&'a str>, String) {
+    let qualifier = call.qualifier.unwrap_or("");
     if qualifier.is_empty() {
         return (
             None,
             "path call has no qualifier, so it is not linked".to_string(),
         );
     }
-    if qualifier == "Self" && caller_qn.map(owner_segments).unwrap_or_default().is_empty() {
+    // `Self` inside `mod Cart { fn go() { Self::size(); } }` is not the type
+    // `Cart`. Only a method has an impl or trait as its owner.
+    if qualifier == "Self" && call.kind != Some("Method") {
         return (
             None,
             "`Self` is not inside a method, so it is not linked".to_string(),
@@ -1137,13 +1178,13 @@ fn pick_path<'a>(
         .copied()
         .filter(|c| {
             matches!(c.kind.as_str(), "Function" | "Method")
-                && qualifier_matches(qualifier, &c.qualified_name, caller_qn)
+                && qualifier_matches(qualifier, &c.qualified_name, call.qualified_name, call.kind)
         })
         .collect();
     let local: Vec<&Candidate> = fits
         .iter()
         .copied()
-        .filter(|c| c.file_id == file_id)
+        .filter(|c| c.file_id == call.file_id)
         .collect();
     match (local.as_slice(), fits.as_slice()) {
         ([one], _) => (
@@ -1184,15 +1225,24 @@ fn pick_path<'a>(
 /// True when `qualifier` is exactly the owner encoded in `symbol_qn`.
 ///
 /// `Cart.new` has owner `Cart`. `inner.Cart.new` has owner `inner::Cart`.
-/// `Self` uses the caller's owner, and only when that caller is itself
-/// inside a type. A longer path such as `crate::inner` does not match an
-/// owner of `inner`: module prefixes are not resolved.
-fn qualifier_matches(qualifier: &str, symbol_qn: &str, caller_qn: Option<&str>) -> bool {
+/// `Self` uses the caller's owner, and only when that caller is a method.
+/// A function inside a module is not a method, so its `Self` does not match
+/// a type of the module's name. A longer path such as `crate::inner` does
+/// not match an owner of `inner`: module prefixes are not resolved.
+pub(crate) fn qualifier_matches(
+    qualifier: &str,
+    symbol_qn: &str,
+    caller_qn: Option<&str>,
+    caller_kind: Option<&str>,
+) -> bool {
     let owner = owner_segments(symbol_qn);
     if owner.is_empty() {
         return false;
     }
     let want = if qualifier == "Self" {
+        if caller_kind != Some("Method") {
+            return false;
+        }
         let Some(caller) = caller_qn else {
             return false;
         };
@@ -1243,36 +1293,169 @@ fn content_hash(bytes: &[u8]) -> String {
     format!("{}:{}", fnv1a_hex(bytes), bytes.len())
 }
 
+/// Why opening the database did not return a connection.
+enum OpenFailure {
+    /// SQLite says the file is corrupt or not a database.
+    Unusable,
+    Other(Error),
+}
+
+/// Creates the schema when `version` is not current. An exclusive transaction
+/// re-reads `user_version` so two processes opening a new or replaced file do
+/// not both run `CREATE TABLE`.
+fn ensure_schema(conn: &mut Connection, version: i64) -> Result<()> {
+    if version == SCHEMA_VERSION {
+        return Ok(());
+    }
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Exclusive)?;
+    let current: i64 = tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+    if current != SCHEMA_VERSION {
+        tx.execute_batch(SCHEMA)?;
+        tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
 /// Opens the index database. `secure_delete` overwrites freed pages so a
 /// value removed from the index (such as a secret stored by an older
 /// version) does not stay readable in the file.
 ///
 /// A file SQLite rejects as corrupt or as not a database is replaced. A
 /// locked file is left in place and returned as an error: replacing it
-/// could drop a scan another process is writing.
+/// could drop a scan another process is writing. Replacement takes an
+/// exclusive lock file so two processes cannot delete each other's new
+/// database.
 fn open_database(path: &Path) -> Result<(Connection, i64)> {
-    let mut conn = Connection::open(path)?;
+    match open_existing(path) {
+        Ok(opened) => Ok(opened),
+        Err(OpenFailure::Unusable) => recover_unusable(path),
+        Err(OpenFailure::Other(error)) if is_busy_or_locked(&error) => Err(error),
+        // Two processes opening a garbage file can see "disk I/O" or
+        // "readonly" instead of "not a database". A file that does not start
+        // with the SQLite header is safe to rebuild. A real database that
+        // hits an I/O error is not: its header is left alone.
+        Err(OpenFailure::Other(error)) if !header_is_sqlite(path) => match recover_unusable(path) {
+            Ok(opened) => Ok(opened),
+            Err(recovery) if recovery.0.contains("already in progress") => Err(recovery),
+            Err(_) => Err(error),
+        },
+        Err(OpenFailure::Other(error)) => Err(error),
+    }
+}
+
+/// True when the file begins with the SQLite magic. A missing or short file does not.
+fn header_is_sqlite(path: &Path) -> bool {
+    let mut header = [0u8; 16];
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return false;
+    };
+    use std::io::Read;
+    file.read_exact(&mut header).is_ok() && header == *b"SQLite format 3\0"
+}
+
+fn is_busy_or_locked(error: &Error) -> bool {
+    error.0.contains("locked") || error.0.contains("busy")
+}
+
+fn open_existing(path: &Path) -> std::result::Result<(Connection, i64), OpenFailure> {
+    let conn = match Connection::open(path) {
+        Ok(conn) => conn,
+        Err(error) if is_unusable_database(&error) => return Err(OpenFailure::Unusable),
+        Err(error) => return Err(OpenFailure::Other(error.into())),
+    };
+    if let Err(error) = conn.busy_timeout(BUSY_TIMEOUT) {
+        return Err(OpenFailure::Other(error.into()));
+    }
     if let Err(error) = conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON;") {
-        if !is_unusable_database(&error) {
-            return Err(error.into());
-        }
-        drop(conn);
-        replace_unusable_database(path)?;
-        conn = Connection::open(path)?;
-        conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON;")?;
-        return Ok((conn, 0));
+        return Err(classify_open_error(error));
     }
     match conn.query_row("PRAGMA user_version", [], |row| row.get(0)) {
         Ok(version) => Ok((conn, version)),
-        Err(error) if is_unusable_database(&error) => {
-            drop(conn);
-            replace_unusable_database(path)?;
-            let conn = Connection::open(path)?;
-            conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON;")?;
-            Ok((conn, 0))
-        }
-        Err(error) => Err(error.into()),
+        Err(error) => Err(classify_open_error(error)),
     }
+}
+
+fn classify_open_error(error: rusqlite::Error) -> OpenFailure {
+    if is_unusable_database(&error) {
+        OpenFailure::Unusable
+    } else {
+        OpenFailure::Other(error.into())
+    }
+}
+
+/// Replaces a corrupt database. The lock file is removed when this returns,
+/// including on failure. A second process that finds the lock does not delete
+/// the database.
+fn recover_unusable(path: &Path) -> Result<(Connection, i64)> {
+    let _guard = RecoverGuard::acquire(path)?;
+    // The other process may have finished between our first failure and the lock.
+    // A disk error on a file that is still not SQLite is the same as "not a
+    // database": replace it. A disk error on a real SQLite file is returned.
+    match open_existing(path) {
+        Ok(opened) => return Ok(opened),
+        Err(OpenFailure::Unusable) => {}
+        Err(OpenFailure::Other(error)) if is_busy_or_locked(&error) || header_is_sqlite(path) => {
+            return Err(error);
+        }
+        Err(OpenFailure::Other(_)) => {}
+    }
+    replace_unusable_database(path)?;
+    match open_existing(path) {
+        Ok(opened) => Ok(opened),
+        Err(OpenFailure::Unusable) => Err(Error(
+            "index database was replaced but SQLite still cannot open it".into(),
+        )),
+        Err(OpenFailure::Other(error)) => Err(error),
+    }
+}
+
+/// Holds `index.db.recovering` until dropped, then deletes that file.
+struct RecoverGuard {
+    path: PathBuf,
+    _file: std::fs::File,
+}
+
+impl RecoverGuard {
+    fn acquire(db: &Path) -> Result<Self> {
+        let path = sibling(db, ".recovering");
+        require_regular_file_or_absent(&path)?;
+        let file = match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(file) => file,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                if recover_lock_is_stale(&path)? {
+                    require_regular_file_or_absent(&path)?;
+                    std::fs::remove_file(&path)?;
+                    std::fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(&path)?
+                } else {
+                    return Err(Error(
+                        "index recovery is already in progress; the database was not replaced"
+                            .into(),
+                    ));
+                }
+            }
+            Err(error) => return Err(error.into()),
+        };
+        Ok(Self { path, _file: file })
+    }
+}
+
+impl Drop for RecoverGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+fn recover_lock_is_stale(path: &Path) -> Result<bool> {
+    let modified = std::fs::metadata(path)?.modified()?;
+    Ok(modified.elapsed().unwrap_or(RECOVER_LOCK_MAX) >= RECOVER_LOCK_MAX)
 }
 
 fn is_unusable_database(error: &rusqlite::Error) -> bool {
@@ -1289,13 +1472,60 @@ fn is_unusable_database(error: &rusqlite::Error) -> bool {
 fn replace_unusable_database(path: &Path) -> Result<()> {
     for suffix in ["", "-wal", "-shm"] {
         let file = sibling(path, suffix);
-        match std::fs::remove_file(&file) {
-            Ok(()) => {}
+        match std::fs::symlink_metadata(&file) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(error.into()),
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err(Error(format!(
+                    "refusing to replace symbolic link {}",
+                    file.display()
+                )));
+            }
+            Ok(meta) if !meta.is_file() => {
+                return Err(Error(format!(
+                    "refusing to replace non-file {}",
+                    file.display()
+                )));
+            }
+            Ok(_) => std::fs::remove_file(&file)?,
         }
     }
     Ok(())
+}
+
+/// `.tracemark` must be a real directory. A symlink would store the index
+/// outside the project.
+fn require_directory_or_absent(path: &Path) -> Result<()> {
+    match std::fs::symlink_metadata(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+        Ok(meta) if meta.file_type().is_symlink() => Err(Error(format!(
+            "index directory {} is a symbolic link, so it was not opened",
+            path.display()
+        ))),
+        Ok(meta) if meta.is_dir() => Ok(()),
+        Ok(_) => Err(Error(format!(
+            "index directory {} is not a directory",
+            path.display()
+        ))),
+    }
+}
+
+/// Index files must be regular files. A symlink is not removed and not followed.
+fn require_regular_file_or_absent(path: &Path) -> Result<()> {
+    match std::fs::symlink_metadata(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+        Ok(meta) if meta.file_type().is_symlink() => Err(Error(format!(
+            "index file {} is a symbolic link, so it was not opened or replaced",
+            path.display()
+        ))),
+        Ok(meta) if meta.is_file() => Ok(()),
+        Ok(_) => Err(Error(format!(
+            "index file {} is not a regular file",
+            path.display()
+        ))),
+    }
 }
 
 fn sibling(path: &Path, suffix: &str) -> PathBuf {
@@ -1393,20 +1623,58 @@ mod tests {
 
     #[test]
     fn path_owner_match_is_exact() {
-        assert!(qualifier_matches("Cart", "Cart.new", None));
-        assert!(qualifier_matches("inner::Cart", "inner.Cart.new", None));
-        assert!(qualifier_matches("Cart::<u8>", "Cart.new", None));
-        assert!(qualifier_matches("Self", "Cart.size", Some("Cart.new")));
-        assert!(!qualifier_matches("Vec", "new", None));
-        assert!(!qualifier_matches("Vec", "Cart.new", None));
-        assert!(!qualifier_matches("crate::inner", "inner.check", None));
-        assert!(!qualifier_matches("Self", "Cart.size", Some("Bag.new")));
-        assert!(!qualifier_matches("Self", "new", Some("Cart.new")));
-        assert!(!qualifier_matches("Self", "Cart.size", None));
+        assert!(qualifier_matches("Cart", "Cart.new", None, None));
+        assert!(qualifier_matches(
+            "inner::Cart",
+            "inner.Cart.new",
+            None,
+            None
+        ));
+        assert!(qualifier_matches("Cart::<u8>", "Cart.new", None, None));
+        assert!(qualifier_matches(
+            "Self",
+            "Cart.size",
+            Some("Cart.new"),
+            Some("Method")
+        ));
+        assert!(!qualifier_matches("Vec", "new", None, None));
+        assert!(!qualifier_matches("Vec", "Cart.new", None, None));
+        assert!(!qualifier_matches(
+            "crate::inner",
+            "inner.check",
+            None,
+            None
+        ));
         assert!(!qualifier_matches(
             "Self",
             "Cart.size",
-            Some("<file scope>")
+            Some("Bag.new"),
+            Some("Method")
+        ));
+        assert!(!qualifier_matches(
+            "Self",
+            "new",
+            Some("Cart.new"),
+            Some("Method")
+        ));
+        assert!(!qualifier_matches(
+            "Self",
+            "Cart.size",
+            None,
+            Some("Method")
+        ));
+        assert!(!qualifier_matches(
+            "Self",
+            "Cart.size",
+            Some("<file scope>"),
+            Some("Method")
+        ));
+        // A module function has an owner, but it is not an impl.
+        assert!(!qualifier_matches(
+            "Self",
+            "Cart.size",
+            Some("Cart.go"),
+            Some("Function")
         ));
     }
 

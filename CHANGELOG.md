@@ -4,12 +4,20 @@
 
 ### Fixed
 
-- Rust path calls are linked only when the path is the indexed owner of that symbol. `Vec::new()` no longer links to an unrelated project function named `new`. `use` aliases and longer paths such as `crate::mod::f` stay unresolved, and the note says why. A removed function is no longer flagged as still called because of a library path with the same last name.
-- A damaged index file (not a database, or corrupt) is replaced and rebuilt. A locked database is still an error.
-- `symbols`, `graph`, `explain` and `report` stop when supported files have changed since the last scan, instead of answering from the old index. `--allow-stale` reads the last scan and warns. `changes`, `review` and the MCP server still rescan first.
+- Rust path calls are linked only when the path is the indexed owner of that symbol. `Vec::new()` no longer links to an unrelated project function named `new`. `use` aliases, type aliases and longer paths such as `crate::mod::f` stay unresolved, and the note says why. `Self::f()` is linked only from a method, so a module function's `Self` is not a call to a type of the same name. A removed function is no longer flagged as still called because of a library path, or because of `Self` in a module.
+- A damaged index file (not a database, or corrupt) is replaced and rebuilt. A locked database is still an error, after a one second wait. A second process does not delete a database another process is already replacing. A disk error replaces the file only when it does not start with the SQLite header. Rebuilding the schema takes an exclusive transaction and reads the schema version again, so two openers do not both create the tables. Symbolic links at `.tracemark` or `index.db` are refused and are not deleted.
+- `symbols`, `graph`, `explain` and `report` stop when no scan has finished, and when supported files have changed since the last finished scan. `--allow-stale` reads that finished scan and warns. It does not apply when there has been no scan. With `--json`, a refusal prints no JSON document. A path that could not be read is a warning, not a silent omission: the MCP tools add an `Incomplete:` text block, and the desktop list says so.
 - The desktop symbol view rescans before it draws a symbol, as the symbol search already did.
 
-The package version is still 0.5.0. The index schema is 4; an older index is dropped and rebuilt on the next scan.
+### Security
+
+- `serde_json` 1.0.154 is replaced by 1.0.157 (RUSTSEC-2026-0649, RUSTSEC-2026-0650, RUSTSEC-2026-0659). The root lock and `desktop/Cargo.lock` both change. It is reached from `tracemark-index`, `tracemark-cli` and `tree-sitter`, and in the desktop app also from Tauri.
+- Yanked `serde`, `serde_core` and `serde_derive` 1.0.229 are replaced by 1.0.230 in both lockfiles. 1.0.230 declares a minimum of Rust 1.71, which is below this crate's 1.90 floor.
+- Desktop only: `cookie` 0.18.2 is replaced by 0.18.3 (RUSTSEC-2026-0594). The path is `wry` and `tauri-runtime` into `tauri` 2.12.5, plus `tauri-plugin-dialog` and `tauri-plugin-fs`. Tauri itself was not upgraded.
+- Desktop only: `url` 2.5.8 is replaced by 2.5.9 (RUSTSEC-2026-0592). The path is Tauri, `tauri-utils`, `tao`, `wry`, `urlpattern` and `schemars`. `form_urlencoded` moved from 1.2.2 to 1.2.3 because `url` 2.5.9 requires that update; nothing else was bumped for it.
+- Desktop only: yanked `pin-project-lite` 0.2.17 is replaced by 0.2.19. It is reached through `tokio`, `futures-util` and the GTK bindings Tauri uses on Linux. No RustSec advisory was published for this crate; cargo-deny rejects it because the version is yanked. 0.2.19 is the current non-yanked 0.2 release and declares a minimum of Rust 1.37.
+
+The package version is still 0.5.0. The index schema is 5; an older index is dropped and rebuilt on the next scan. No advisory was ignored to make the audit pass.
 
 ## 0.5.0
 

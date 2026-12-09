@@ -21,8 +21,9 @@ const INSTRUCTIONS: &str = "Tracemark answers questions about this project's cod
 Every symbol, import and call carries an evidence class: Syntax (written in the source), StaticAnalysis \
 (matched by a rule such as a file path) or Inferred (matched by name, not type-checked). Treat Inferred \
 links as leads to verify, not facts. A Rust path call such as Vec::new() stays unresolved unless that \
-path is the indexed owner of a project symbol. Tools rescan changed files before answering. Nothing is \
-run, built or tested, and no code leaves this machine.";
+path is the indexed owner of a project symbol. Self::f() is linked only from a method. Tools rescan \
+changed files before answering. A second text block starting with \"Incomplete:\" means some paths \
+could not be read. Nothing is run, built or tested, and no code leaves this machine.";
 
 pub fn serve(index: &mut Index) -> tracemark_index::Result<()> {
     let mut stdout = std::io::stdout().lock();
@@ -210,13 +211,44 @@ fn call(index: &mut Index, params: &Value) -> Result<Value, String> {
         other => return Err(format!("unknown tool `{other}`")),
     };
     Ok(match outcome {
-        Ok(value) => {
-            json!({ "content": [{ "type": "text", "text": value.to_string() }], "isError": false })
-        }
+        Ok(value) => tool_result(index, &value, false),
         Err(e) => {
             json!({ "content": [{ "type": "text", "text": e.to_string() }], "isError": true })
         }
     })
+}
+
+/// The first text block is the JSON payload. A second block is added when
+/// the walk could not read some paths, so a client can tell a complete
+/// answer from an incomplete one without a new report schema.
+fn tool_result(index: &Index, value: &Value, is_error: bool) -> Value {
+    let mut content = vec![json!({ "type": "text", "text": value.to_string() })];
+    if let Some(note) = incomplete_note(index) {
+        content.push(json!({ "type": "text", "text": note }));
+    }
+    json!({ "content": content, "isError": is_error })
+}
+
+fn incomplete_note(index: &Index) -> Option<String> {
+    let fresh = index.freshness().ok()?;
+    if fresh.unreadable.is_empty() {
+        return None;
+    }
+    let shown: Vec<&str> = fresh
+        .unreadable
+        .iter()
+        .take(5)
+        .map(String::as_str)
+        .collect();
+    let mut text = format!(
+        "Incomplete: {} path(s) could not be read and are not in this result: {}",
+        fresh.unreadable.len(),
+        shown.join("; ")
+    );
+    if fresh.unreadable.len() > 5 {
+        text.push_str(&format!(" and {} more", fresh.unreadable.len() - 5));
+    }
+    Some(text)
 }
 
 fn to_value<T: serde::Serialize>(value: T) -> tracemark_index::Result<Value> {

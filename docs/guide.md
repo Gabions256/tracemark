@@ -72,9 +72,9 @@ The agent can then find symbols, follow calls and review its own edits before ca
 ## Limits to keep in mind
 
 - Calls are linked by name. A call written as `x.f()` is followed only when `x` is `this` or `self`.
-- Rust `Vec::new()` is not linked to a project function named `new`. A path call is linked only when that path is the owner of the symbol.
+- Rust `Vec::new()` is not linked to a project function named `new`. A path call is linked only when that path is the owner of the symbol. `Self::f()` is linked only from a method.
 - Rust calls inside macros (`println!`, `assert!`) are not seen.
-- `symbols`, `graph`, `explain` and `report` refuse a stale index. Scan again, or pass `--allow-stale` if you mean to read the previous scan.
+- `symbols`, `graph`, `explain` and `report` refuse a stale index, and they refuse an index that has never finished a scan. Scan again, or pass `--allow-stale` to read a finished scan that is now out of date. `--allow-stale` does not invent a scan that never happened.
 - Rust and Python imports are not resolved to files.
 - Renaming a symbol shows as one removed and one added.
 - Supported languages: TypeScript, JavaScript (with JSX/TSX), Rust and Python.
