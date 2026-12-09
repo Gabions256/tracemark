@@ -67,6 +67,9 @@ struct Detail {
 #[tauri::command]
 async fn symbol_detail(id: String, state: State<'_, Project>) -> Reply<Detail> {
     with_index(&state, |index| {
+        // Same as symbol search: do not describe a symbol from an index that
+        // no longer matches the files.
+        index.scan()?;
         let symbol = index
             .find(&id)?
             .into_iter()

@@ -212,7 +212,7 @@ async function showDetail(id) {
   parts.push(
     section("Calls", calls.length, edgeList(calls, true)),
     section("Called from", called_by.length, edgeList(called_by, false)),
-    el("p", { class: "footnote", text: "Calls are linked by name. Member calls other than this/self, dynamic calls and Rust calls inside macros are not found, so real usage can be wider." }));
+    el("p", { class: "footnote", text: "Calls are linked by name. Member calls other than this/self are not linked. A Rust path such as Vec::new() is linked only when that path is the owner of a project symbol. Calls inside macros are not found, so real usage can be wider." }));
   $("detail").replaceChildren(...parts);
   $("detail").scrollTop = 0;
 }

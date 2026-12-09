@@ -48,6 +48,9 @@ struct SyntaxAdapter {
 pub const REDACTED: &str = "\"<redacted>\"";
 
 const CALLS: &str = "inferred from a unique name match; never verified";
+/// Rust path calls are not linked on the last name alone.
+const RUST_CALLS: &str =
+    "unique name; `Type::f` only when the path equals that symbol's indexed owner";
 
 static TYPESCRIPT: SyntaxAdapter = SyntaxAdapter {
     id: "typescript",
@@ -81,7 +84,7 @@ static RUST: SyntaxAdapter = SyntaxAdapter {
         syntax_extraction: true,
         export_detection: true,
         import_resolution: "none",
-        call_resolution: CALLS,
+        call_resolution: RUST_CALLS,
     },
 };
 
@@ -366,22 +369,31 @@ impl<'a> Walk<'a> {
             return true;
         };
         let callee = match function.kind() {
-            "identifier" => self.text(function).map(|n| (n, CallForm::Bare)),
+            "identifier" => self.text(function).map(|n| (n, CallForm::Bare, None)),
             // x.f() in Script, Rust and Python respectively.
-            "member_expression" => self.member(function, "property", "object"),
-            "field_expression" => self.member(function, "field", "value"),
-            "attribute" => self.member(function, "attribute", "object"),
+            "member_expression" => self
+                .member(function, "property", "object")
+                .map(|(n, form)| (n, form, None)),
+            "field_expression" => self
+                .member(function, "field", "value")
+                .map(|(n, form)| (n, form, None)),
+            "attribute" => self
+                .member(function, "attribute", "object")
+                .map(|(n, form)| (n, form, None)),
+            // `a::b::f()`: keep the path. Linking uses it, so `Vec::new`
+            // cannot attach to an unrelated function named `new`.
             "scoped_identifier" => self
                 .field_text(function, "name")
-                .map(|n| (n, CallForm::Path)),
+                .map(|n| (n, CallForm::Path, self.field_text(function, "path"))),
             // Computed, generic or immediately-invoked callees: not recorded.
             _ => None,
         };
-        if let Some((name, form)) = callee {
+        if let Some((name, form, qualifier)) = callee {
             let form = if is_new { CallForm::New } else { form };
             self.out.calls.push(CallSite {
                 caller_id: self.scopes.iter().rev().find_map(|s| s.id.clone()),
                 callee: name.to_string(),
+                qualifier: qualifier.map(str::to_string),
                 form,
                 range: range(node),
             });
@@ -816,6 +828,25 @@ mod tests {
                 (Some("check"), "size", CallForm::Member),
             ]
         );
+        let path = a.calls.iter().find(|c| c.form == CallForm::Path).unwrap();
+        assert_eq!(path.qualifier.as_deref(), Some("Cart"));
+        assert!(a
+            .calls
+            .iter()
+            .all(|c| c.form == CallForm::Path || c.qualifier.is_none()));
+    }
+
+    #[test]
+    fn malformed_rust_still_records_a_path_call() {
+        let a = analyze_as(
+            "a.rs",
+            "struct Cart;\nimpl Cart { fn new() {} }\nfn ok() { Cart::new(); }\nfn broken( {\n",
+        );
+        assert_eq!(a.parse_status, ParseStatus::ParsedWithErrors);
+        assert!(a.symbols.iter().any(|s| s.name == "ok"));
+        let path = a.calls.iter().find(|c| c.form == CallForm::Path).unwrap();
+        assert_eq!(path.callee, "new");
+        assert_eq!(path.qualifier.as_deref(), Some("Cart"));
     }
 
     #[test]

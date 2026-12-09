@@ -71,7 +71,9 @@ const INDEX_DIR: &str = ".tracemark";
 pub const IGNORE_FILE: &str = ".tracemarkignore";
 // 2: export detection and call forms changed, so every file must be reparsed.
 // 3: string defaults are redacted; rebuilding drops secrets stored by 2.
-const SCHEMA_VERSION: i64 = 3;
+// 4: calls store the Rust path qualifier (`Vec` in `Vec::new`). Rebuilding
+//    drops links that matched a qualified call on the last name alone.
+const SCHEMA_VERSION: i64 = 4;
 
 const SCHEMA: &str = "
 DROP TABLE IF EXISTS diagnostics;
@@ -115,6 +117,7 @@ CREATE TABLE calls (
     file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
     caller_id TEXT,
     callee TEXT NOT NULL,
+    qualifier TEXT,
     form TEXT NOT NULL,
     line INTEGER NOT NULL,
     col INTEGER NOT NULL,
@@ -154,6 +157,23 @@ pub struct ScanSummary {
     pub skipped: Vec<String>,
 }
 
+/// Whether the index still matches the supported files on disk.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct IndexFreshness {
+    /// True when a supported file was added, edited or removed since the last
+    /// scan. Queries that ignore this describe the last scan.
+    pub stale: bool,
+    pub added: Vec<String>,
+    pub changed: Vec<String>,
+    pub removed: Vec<String>,
+    /// Paths the walk could not read. The index may be incomplete even when
+    /// `stale` is false: a scan skips those paths and says so.
+    pub unreadable: Vec<String>,
+    /// Supported files stored by the last scan. Zero means the database is
+    /// empty (never scanned, or just replaced after damage or a schema change).
+    pub indexed_files: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SymbolRow {
     pub id: String,
@@ -185,6 +205,10 @@ pub struct Edge {
     /// only claim left is that the call is written here.
     pub evidence: Evidence,
     pub note: String,
+    /// Rust path as written (`Vec` in `Vec::new()`). Absent for other calls.
+    /// Present so a reader can see which path was required for the link.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub qualifier: Option<String>,
     pub path: String,
     pub line: u32,
     pub column: u32,
@@ -265,6 +289,7 @@ const LIMITATIONS: &[&str] = &[
     "Calls are linked by name. `Inferred` means exactly one candidate matched, not that it runs.",
     "`Unresolved` calls may target libraries, built-ins, or code reached dynamically.",
     "`x.f()` is linked only when the receiver is `this` or `self`. Other member calls stay `Unresolved`.",
+    "Rust `Type::f()` is linked only when `Type` is the indexed owner of that symbol. Library paths (`Vec::new`), `use` aliases and longer paths (`crate::mod::f` when the owner is only `mod`) stay unresolved.",
     "Rust calls written inside macros (`println!`, `assert!`, ...) are not seen at all.",
     "Python `K()` is not linked to class `K`: constructor calls stay `Unresolved`.",
     "String default values in signatures are shown as \"<redacted>\". Other defaults are shown as written.",
@@ -276,7 +301,8 @@ const SYMBOL_SELECT: &str = "SELECT s.id, s.name, s.qualified_name, s.kind, s.si
      FROM symbols s JOIN files f ON f.id = s.file_id";
 
 const EDGE_SELECT: &str = "SELECT c.caller_id, COALESCE(cs.qualified_name, '<file scope>'), \
-     c.target_id, COALESCE(ts.qualified_name, c.callee), c.status, c.note, f.path, c.line, c.col \
+     c.target_id, COALESCE(ts.qualified_name, c.callee), c.status, c.note, f.path, c.line, c.col, \
+     c.qualifier \
      FROM calls c JOIN files f ON f.id = c.file_id \
      LEFT JOIN symbols cs ON cs.id = c.caller_id \
      LEFT JOIN symbols ts ON ts.id = c.target_id";
@@ -307,12 +333,7 @@ impl Index {
         if !ignore.exists() {
             std::fs::write(ignore, "*\n")?;
         }
-        let conn = Connection::open(dir.join("index.db"))?;
-        // secure_delete overwrites deleted rows, so a value removed from the
-        // index (such as a secret stored by an older version) does not stay
-        // readable in free pages of the database file.
-        conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON;")?;
-        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        let (conn, version) = open_database(&dir.join("index.db"))?;
         if version != SCHEMA_VERSION {
             // shortcut: the index is a rebuildable cache, so a schema change
             // drops it instead of migrating. Add real migrations once the
@@ -354,7 +375,7 @@ impl Index {
             let analysis = std::fs::read(&absolute)
                 .map_err(|e| e.to_string())
                 .and_then(|bytes| {
-                    let hash = format!("{}:{}", fnv1a_hex(&bytes), bytes.len());
+                    let hash = content_hash(&bytes);
                     if previous.as_ref().is_some_and(|(_, old)| *old == hash) {
                         return Ok(None);
                     }
@@ -402,6 +423,46 @@ impl Index {
         Ok(summary)
     }
 
+    /// Compares indexed file hashes with the bytes on disk. Does not reparse.
+    /// A stale result means a query would describe the last scan, not the
+    /// current files. Content hashes are used, not modification times.
+    pub fn freshness(&self) -> Result<IndexFreshness> {
+        let discovered = discover(&self.root)?;
+        let mut known: HashMap<String, String> = HashMap::new();
+        {
+            let mut stmt = self.conn.prepare("SELECT path, hash FROM files")?;
+            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+            for row in rows {
+                let (path, hash): (String, String) = row?;
+                known.insert(path, hash);
+            }
+        }
+        let indexed_files = known.len() as u64;
+        let mut added = Vec::new();
+        let mut changed = Vec::new();
+        for (relative, absolute, _) in &discovered.found {
+            match known.remove(relative) {
+                None => added.push(relative.clone()),
+                Some(old) => match std::fs::read(absolute) {
+                    Ok(bytes) if content_hash(&bytes) == old => {}
+                    _ => changed.push(relative.clone()),
+                },
+            }
+        }
+        let mut removed: Vec<String> = known.into_keys().collect();
+        added.sort();
+        changed.sort();
+        removed.sort();
+        Ok(IndexFreshness {
+            stale: !added.is_empty() || !changed.is_empty() || !removed.is_empty(),
+            added,
+            changed,
+            removed,
+            unreadable: discovered.skipped,
+            indexed_files,
+        })
+    }
+
     /// Symbols whose name contains `query`, optionally of one kind.
     pub fn symbols(&self, query: Option<&str>, kind: Option<&str>) -> Result<Vec<SymbolRow>> {
         let sql = format!(
@@ -441,6 +502,7 @@ impl Index {
                 to: r.get(3)?,
                 status: r.get(4)?,
                 note: r.get(5)?,
+                qualifier: r.get(9)?,
                 path: r.get(6)?,
                 line: r.get(7)?,
                 column: r.get(8)?,
@@ -841,14 +903,15 @@ fn insert_file(tx: &Transaction, a: &FileAnalysis, hash: &str) -> Result<Vec<Str
         stmt.execute(params![file_id, i.source, i.range.start_line])?;
     }
     let mut stmt = tx.prepare_cached(
-        "INSERT INTO calls (file_id, caller_id, callee, form, line, col) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        "INSERT INTO calls (file_id, caller_id, callee, qualifier, form, line, col) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
     )?;
     for c in &a.calls {
         stmt.execute(params![
             file_id,
             c.caller_id,
             c.callee,
+            c.qualifier,
             format!("{:?}", c.form),
             c.range.start_line,
             c.range.start_column,
@@ -877,6 +940,7 @@ fn family(language: &str) -> &str {
 struct Candidate {
     id: String,
     kind: String,
+    qualified_name: String,
     file_id: i64,
     family: String,
 }
@@ -923,7 +987,7 @@ fn resolve(tx: &Transaction) -> Result<()> {
     let mut candidates: HashMap<String, Vec<Candidate>> = HashMap::new();
     {
         let mut stmt = tx.prepare(
-            "SELECT s.name, s.id, s.kind, s.file_id, f.language FROM symbols s \
+            "SELECT s.name, s.id, s.kind, s.qualified_name, s.file_id, f.language FROM symbols s \
              JOIN files f ON f.id = s.file_id WHERE s.kind IN ('Function', 'Method', 'Class')",
         )?;
         let rows = stmt.query_map([], |r| {
@@ -932,8 +996,9 @@ fn resolve(tx: &Transaction) -> Result<()> {
                 Candidate {
                     id: r.get(1)?,
                     kind: r.get(2)?,
-                    file_id: r.get(3)?,
-                    family: family(&r.get::<_, String>(4)?).to_string(),
+                    qualified_name: r.get(3)?,
+                    file_id: r.get(4)?,
+                    family: family(&r.get::<_, String>(5)?).to_string(),
                 },
             ))
         })?;
@@ -944,8 +1009,10 @@ fn resolve(tx: &Transaction) -> Result<()> {
     }
 
     let mut stmt = tx.prepare(
-        "SELECT c.id, c.file_id, f.language, c.callee, c.form FROM calls c \
-         JOIN files f ON f.id = c.file_id",
+        "SELECT c.id, c.file_id, f.language, c.callee, c.form, c.qualifier, \
+         caller.qualified_name FROM calls c \
+         JOIN files f ON f.id = c.file_id \
+         LEFT JOIN symbols caller ON caller.id = c.caller_id",
     )?;
     let rows = stmt.query_map([], |r| {
         Ok((
@@ -954,15 +1021,25 @@ fn resolve(tx: &Transaction) -> Result<()> {
             r.get::<_, String>(2)?,
             r.get::<_, String>(3)?,
             r.get::<_, String>(4)?,
+            r.get::<_, Option<String>>(5)?,
+            r.get::<_, Option<String>>(6)?,
         ))
     })?;
     let mut update =
         tx.prepare("UPDATE calls SET target_id = ?1, status = ?2, note = ?3 WHERE id = ?4")?;
     for row in rows {
-        let (id, file_id, language, callee, form) = row?;
+        let (id, file_id, language, callee, form, qualifier, caller_qn) = row?;
         let empty = Vec::new();
         let named = candidates.get(&callee).unwrap_or(&empty);
-        let (target, note) = pick(named, file_id, family(&language), &form);
+        let (target, note) = pick(
+            named,
+            file_id,
+            family(&language),
+            &form,
+            qualifier.as_deref(),
+            caller_qn.as_deref(),
+            &callee,
+        );
         let status = if target.is_some() {
             "Inferred"
         } else {
@@ -979,13 +1056,16 @@ fn pick<'a>(
     file_id: i64,
     family: &str,
     form: &str,
+    qualifier: Option<&str>,
+    caller_qn: Option<&str>,
+    callee: &str,
 ) -> (Option<&'a str>, String) {
     const NO_SYMBOL: &str = "no project symbol with this name (library, built-in or dynamic)";
-    let named = named.iter().filter(|c| c.family == family);
+    let named: Vec<&Candidate> = named.iter().filter(|c| c.family == family).collect();
     if form == "Member" {
         // `x.f()`: without the type of `x`, a name match is too weak to
         // report. `console.log()` would link to any project `log` method.
-        let methods = named.filter(|c| c.kind == "Method").count();
+        let methods = named.iter().filter(|c| c.kind == "Method").count();
         let note = if methods == 0 {
             NO_SYMBOL.to_string()
         } else {
@@ -993,13 +1073,17 @@ fn pick<'a>(
         };
         return (None, note);
     }
+    if form == "Path" {
+        // `Vec::new()` must not link to a project function named `new`.
+        return pick_path(&named, file_id, qualifier.unwrap_or(""), caller_qn, callee);
+    }
     let fits: Vec<&Candidate> = named
+        .into_iter()
         .filter(|c| match form {
             "Bare" => c.kind == "Function",
             "SelfMember" => c.kind == "Method",
             "New" => c.kind == "Class",
-            // `a::f()` may be a module function or an associated function.
-            _ => c.kind != "Class",
+            _ => false,
         })
         .collect();
     let local: Vec<&Candidate> = fits
@@ -1026,6 +1110,198 @@ fn pick<'a>(
             format!("ambiguous: {} candidates in the project", fits.len()),
         ),
     }
+}
+
+/// Links `path::name` only when `path` is that symbol's indexed owner.
+fn pick_path<'a>(
+    named: &[&'a Candidate],
+    file_id: i64,
+    qualifier: &str,
+    caller_qn: Option<&str>,
+    callee: &str,
+) -> (Option<&'a str>, String) {
+    if qualifier.is_empty() {
+        return (
+            None,
+            "path call has no qualifier, so it is not linked".to_string(),
+        );
+    }
+    if qualifier == "Self" && caller_qn.map(owner_segments).unwrap_or_default().is_empty() {
+        return (
+            None,
+            "`Self` is not inside a method, so it is not linked".to_string(),
+        );
+    }
+    let fits: Vec<&Candidate> = named
+        .iter()
+        .copied()
+        .filter(|c| {
+            matches!(c.kind.as_str(), "Function" | "Method")
+                && qualifier_matches(qualifier, &c.qualified_name, caller_qn)
+        })
+        .collect();
+    let local: Vec<&Candidate> = fits
+        .iter()
+        .copied()
+        .filter(|c| c.file_id == file_id)
+        .collect();
+    match (local.as_slice(), fits.as_slice()) {
+        ([one], _) => (
+            Some(one.id.as_str()),
+            format!("path `{qualifier}` matches the owner of the only candidate in the same file"),
+        ),
+        ([_, ..], _) => (
+            None,
+            format!(
+                "ambiguous: {} candidates in the same file whose owner matches this path",
+                local.len()
+            ),
+        ),
+        ([], [one]) => (
+            Some(one.id.as_str()),
+            format!("path `{qualifier}` matches the owner of the only candidate in the project"),
+        ),
+        ([], []) if qualifier == "Self" => (
+            None,
+            format!("`Self` in this method does not match a project symbol called `{callee}`"),
+        ),
+        ([], []) => (
+            None,
+            format!(
+                "path `{qualifier}` does not name the owner of a project symbol called `{callee}`"
+            ),
+        ),
+        ([], _) => (
+            None,
+            format!(
+                "ambiguous: {} candidates in the project whose owner matches this path",
+                fits.len()
+            ),
+        ),
+    }
+}
+
+/// True when `qualifier` is exactly the owner encoded in `symbol_qn`.
+///
+/// `Cart.new` has owner `Cart`. `inner.Cart.new` has owner `inner::Cart`.
+/// `Self` uses the caller's owner, and only when that caller is itself
+/// inside a type. A longer path such as `crate::inner` does not match an
+/// owner of `inner`: module prefixes are not resolved.
+fn qualifier_matches(qualifier: &str, symbol_qn: &str, caller_qn: Option<&str>) -> bool {
+    let owner = owner_segments(symbol_qn);
+    if owner.is_empty() {
+        return false;
+    }
+    let want = if qualifier == "Self" {
+        let Some(caller) = caller_qn else {
+            return false;
+        };
+        if caller == "<file scope>" {
+            return false;
+        }
+        owner_segments(caller)
+    } else {
+        path_segments(qualifier)
+    };
+    !want.is_empty() && want == owner
+}
+
+/// Parent of a qualified name, with `.` and `::` both treated as separators.
+fn owner_segments(qualified_name: &str) -> Vec<String> {
+    let Some((owner, _)) = qualified_name.rsplit_once('.') else {
+        return Vec::new();
+    };
+    path_segments(&owner.replace('.', "::"))
+}
+
+/// Segments of a Rust path, with generic arguments removed.
+fn path_segments(path: &str) -> Vec<String> {
+    let stripped = strip_generics(path);
+    stripped
+        .split("::")
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+fn strip_generics(path: &str) -> String {
+    let mut out = String::new();
+    let mut depth = 0i32;
+    for c in path.chars() {
+        match c {
+            '<' => depth += 1,
+            '>' if depth > 0 => depth -= 1,
+            _ if depth == 0 => out.push(c),
+            _ => {}
+        }
+    }
+    out
+}
+
+fn content_hash(bytes: &[u8]) -> String {
+    format!("{}:{}", fnv1a_hex(bytes), bytes.len())
+}
+
+/// Opens the index database. `secure_delete` overwrites freed pages so a
+/// value removed from the index (such as a secret stored by an older
+/// version) does not stay readable in the file.
+///
+/// A file SQLite rejects as corrupt or as not a database is replaced. A
+/// locked file is left in place and returned as an error: replacing it
+/// could drop a scan another process is writing.
+fn open_database(path: &Path) -> Result<(Connection, i64)> {
+    let mut conn = Connection::open(path)?;
+    if let Err(error) = conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON;") {
+        if !is_unusable_database(&error) {
+            return Err(error.into());
+        }
+        drop(conn);
+        replace_unusable_database(path)?;
+        conn = Connection::open(path)?;
+        conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON;")?;
+        return Ok((conn, 0));
+    }
+    match conn.query_row("PRAGMA user_version", [], |row| row.get(0)) {
+        Ok(version) => Ok((conn, version)),
+        Err(error) if is_unusable_database(&error) => {
+            drop(conn);
+            replace_unusable_database(path)?;
+            let conn = Connection::open(path)?;
+            conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON;")?;
+            Ok((conn, 0))
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn is_unusable_database(error: &rusqlite::Error) -> bool {
+    matches!(
+        error,
+        rusqlite::Error::SqliteFailure(sqlite, _)
+            if matches!(
+                sqlite.code,
+                rusqlite::ErrorCode::NotADatabase | rusqlite::ErrorCode::DatabaseCorrupt
+            )
+    )
+}
+
+fn replace_unusable_database(path: &Path) -> Result<()> {
+    for suffix in ["", "-wal", "-shm"] {
+        let file = sibling(path, suffix);
+        match std::fs::remove_file(&file) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(())
+}
+
+fn sibling(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(suffix);
+    path.with_file_name(name)
 }
 
 /// Resolves `./x` or `../x` from `importer` to an indexed file, trying the
@@ -1113,5 +1389,49 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM files", [], |r| r.get(0))
             .unwrap();
         assert_eq!(files, 2);
+    }
+
+    #[test]
+    fn path_owner_match_is_exact() {
+        assert!(qualifier_matches("Cart", "Cart.new", None));
+        assert!(qualifier_matches("inner::Cart", "inner.Cart.new", None));
+        assert!(qualifier_matches("Cart::<u8>", "Cart.new", None));
+        assert!(qualifier_matches("Self", "Cart.size", Some("Cart.new")));
+        assert!(!qualifier_matches("Vec", "new", None));
+        assert!(!qualifier_matches("Vec", "Cart.new", None));
+        assert!(!qualifier_matches("crate::inner", "inner.check", None));
+        assert!(!qualifier_matches("Self", "Cart.size", Some("Bag.new")));
+        assert!(!qualifier_matches("Self", "new", Some("Cart.new")));
+        assert!(!qualifier_matches("Self", "Cart.size", None));
+        assert!(!qualifier_matches(
+            "Self",
+            "Cart.size",
+            Some("<file scope>")
+        ));
+    }
+
+    #[test]
+    fn only_corrupt_or_foreign_files_are_replaced() {
+        let unusable = |code| {
+            rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error {
+                    code,
+                    extended_code: 1,
+                },
+                None,
+            )
+        };
+        assert!(is_unusable_database(&unusable(
+            rusqlite::ErrorCode::NotADatabase
+        )));
+        assert!(is_unusable_database(&unusable(
+            rusqlite::ErrorCode::DatabaseCorrupt
+        )));
+        assert!(!is_unusable_database(&unusable(
+            rusqlite::ErrorCode::DatabaseBusy
+        )));
+        assert!(!is_unusable_database(&unusable(
+            rusqlite::ErrorCode::DatabaseLocked
+        )));
     }
 }

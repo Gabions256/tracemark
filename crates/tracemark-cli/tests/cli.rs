@@ -230,3 +230,48 @@ fn mcp_server_speaks_json_rpc_and_answers_with_evidence() {
     assert_eq!(replies[7]["error"]["code"], -32700);
     assert_eq!(replies[8]["result"], serde_json::json!({}));
 }
+
+#[test]
+fn a_stale_index_is_refused_unless_the_caller_allows_it() {
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cli-stale");
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join("a.ts"), "export function alpha() {}\n").unwrap();
+
+    let scan = Command::new(env!("CARGO_BIN_EXE_tracemark"))
+        .args(["scan", "--project"])
+        .arg(&root)
+        .status()
+        .unwrap();
+    assert!(scan.success());
+
+    fs::write(root.join("a.ts"), "export function beta() {}\n").unwrap();
+
+    let refused = Command::new(env!("CARGO_BIN_EXE_tracemark"))
+        .args(["symbols", "list", "--project"])
+        .arg(&root)
+        .output()
+        .unwrap();
+    assert_eq!(refused.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("the index is stale"), "{stderr}");
+    assert!(stderr.contains("changed: a.ts"), "{stderr}");
+    assert!(stderr.contains("--allow-stale"), "{stderr}");
+    assert!(!String::from_utf8_lossy(&refused.stdout).contains("alpha"));
+
+    let allowed = Command::new(env!("CARGO_BIN_EXE_tracemark"))
+        .args(["symbols", "list", "--allow-stale", "--project"])
+        .arg(&root)
+        .output()
+        .unwrap();
+    assert!(
+        allowed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&allowed.stderr)
+    );
+    let warning = String::from_utf8_lossy(&allowed.stderr);
+    assert!(warning.contains("warning: the index is stale"), "{warning}");
+    let stdout = String::from_utf8_lossy(&allowed.stdout);
+    assert!(stdout.contains("alpha"), "{stdout}");
+    assert!(!stdout.contains("beta"), "{stdout}");
+}

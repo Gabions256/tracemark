@@ -106,7 +106,9 @@ pub fn render(report: &Report) -> String {
          <em>inferred</em>: a call matched to a symbol by name. This report contains no \
          runtime, test or AI evidence.\
          <br><strong>Not seen.</strong> <code>x.f()</code> is linked only when the receiver is \
-         <code>this</code> or <code>self</code>. Rust calls inside macros are not seen.</div>",
+         <code>this</code> or <code>self</code>. A Rust path such as <code>Vec::new()</code> is \
+         linked only when that path is the indexed owner of a project symbol. Rust calls inside \
+         macros are not seen.</div>",
     );
 
     h.push_str(

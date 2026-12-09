@@ -20,8 +20,9 @@ const MAX_ITEMS: usize = 500;
 const INSTRUCTIONS: &str = "Tracemark answers questions about this project's code structure from a local index. \
 Every symbol, import and call carries an evidence class: Syntax (written in the source), StaticAnalysis \
 (matched by a rule such as a file path) or Inferred (matched by name, not type-checked). Treat Inferred \
-links as leads to verify, not facts. Tools rescan changed files before answering. Nothing is run, built \
-or tested, and no code leaves this machine.";
+links as leads to verify, not facts. A Rust path call such as Vec::new() stays unresolved unless that \
+path is the indexed owner of a project symbol. Tools rescan changed files before answering. Nothing is \
+run, built or tested, and no code leaves this machine.";
 
 pub fn serve(index: &mut Index) -> tracemark_index::Result<()> {
     let mut stdout = std::io::stdout().lock();

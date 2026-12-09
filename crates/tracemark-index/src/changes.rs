@@ -271,6 +271,15 @@ impl Index {
         let filter =
             format!("c.callee = ?1 AND c.form IN ({forms}) AND f.language IN ({languages})");
         let mut edges = self.edges(&filter, Some(&symbol.name), 1)?;
+        // A path call is a caller only when its path is this symbol's owner.
+        // `Vec::new()` is not a remaining caller of a removed `fn new`.
+        edges.retain(|edge| match edge.qualifier.as_deref() {
+            Some(qualifier) => {
+                let caller = (edge.from != "<file scope>").then_some(edge.from.as_str());
+                super::qualifier_matches(qualifier, &symbol.qualified_name, caller)
+            }
+            None => true,
+        });
         let truncated = edges.len() > MAX_EDGES;
         edges.truncate(MAX_EDGES);
         Ok((edges, truncated))

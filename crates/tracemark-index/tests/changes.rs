@@ -379,3 +379,59 @@ fn markdown_cannot_be_hijacked_by_project_names() {
     assert!(!md.contains("`@evil`"));
     assert!(md.contains("did not run, build or test"));
 }
+
+#[test]
+fn library_path_call_is_not_a_caller_of_a_removed_function() {
+    let root = repo(
+        "path-lib",
+        &[(
+            "lib.rs",
+            "fn new() -> u32 { 1 }\n\
+             fn main() {\n\
+                 let _ = new();\n\
+                 let _ = Vec::new();\n\
+             }\n",
+        )],
+    );
+    write(
+        &root,
+        "lib.rs",
+        "fn main() {\n    let _ = new();\n    let _ = Vec::new();\n}\n",
+    );
+    let review = Index::open(&root).unwrap().review("HEAD", 1).unwrap();
+    let blockers: Vec<_> = review
+        .findings
+        .iter()
+        .filter(|finding| finding.rule == "removed-still-called")
+        .collect();
+    assert_eq!(blockers.len(), 1, "{:?}", review.findings);
+    assert_eq!(blockers[0].symbol.as_deref(), Some("new"));
+    assert_eq!(blockers[0].sites.len(), 1);
+    assert!(blockers[0].sites[0].qualifier.is_none());
+    assert!(!blockers[0].sites[0].note.contains("Vec"));
+}
+
+#[test]
+fn removed_method_is_flagged_when_its_own_path_is_still_called() {
+    let root = repo(
+        "path-method",
+        &[(
+            "lib.rs",
+            "struct Cart;\nimpl Cart { fn new() {} }\nfn main() { Cart::new(); }\n",
+        )],
+    );
+    write(
+        &root,
+        "lib.rs",
+        "struct Cart;\nfn main() { Cart::new(); }\n",
+    );
+    let review = Index::open(&root).unwrap().review("HEAD", 1).unwrap();
+    let blockers: Vec<_> = review
+        .findings
+        .iter()
+        .filter(|finding| finding.rule == "removed-still-called")
+        .collect();
+    assert_eq!(blockers.len(), 1, "{:?}", review.findings);
+    assert_eq!(blockers[0].symbol.as_deref(), Some("Cart.new"));
+    assert_eq!(blockers[0].sites[0].qualifier.as_deref(), Some("Cart"));
+}

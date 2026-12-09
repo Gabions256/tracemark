@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Rust path calls are linked only when the path is the indexed owner of that symbol. `Vec::new()` no longer links to an unrelated project function named `new`. `use` aliases and longer paths such as `crate::mod::f` stay unresolved, and the note says why. A removed function is no longer flagged as still called because of a library path with the same last name.
+- A damaged index file (not a database, or corrupt) is replaced and rebuilt. A locked database is still an error.
+- `symbols`, `graph`, `explain` and `report` stop when supported files have changed since the last scan, instead of answering from the old index. `--allow-stale` reads the last scan and warns. `changes`, `review` and the MCP server still rescan first.
+- The desktop symbol view rescans before it draws a symbol, as the symbol search already did.
+
+The package version is still 0.5.0. The index schema is 4; an older index is dropped and rebuilt on the next scan.
+
 ## 0.5.0
 
 ### New: desktop app

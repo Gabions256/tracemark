@@ -698,3 +698,199 @@ fn python_class_call_stays_unresolved() {
     assert_eq!(links(&edges), [("make", "K", "Unresolved")]);
     assert_eq!(edges[0].to_id, None);
 }
+
+fn at_line(edges: &[Edge], line: u32) -> &Edge {
+    edges
+        .iter()
+        .find(|edge| edge.line == line)
+        .unwrap_or_else(|| panic!("no call at line {line}: {edges:?}"))
+}
+
+#[test]
+fn rust_path_calls_require_the_indexed_owner() {
+    let root = project(
+        "rust-paths",
+        &[(
+            "lib.rs",
+            b"pub struct Cart { n: u32 }\n\
+impl Cart {\n\
+    pub fn new(n: u32) -> Self {\n\
+        let _ = Self::size();\n\
+        Cart { n: 0 }\n\
+    }\n\
+    fn size(&self) -> u32 { self.n }\n\
+}\n\
+fn new() -> u32 { 1 }\n\
+fn check() {\n\
+    let _ = Cart::new(1);\n\
+    let _ = Vec::new();\n\
+    let _ = new();\n\
+    let _ = Cart::<u8>::new(1);\n\
+}\n\
+mod inner {\n\
+    pub fn check() -> u32 { 1 }\n\
+    pub struct Bag;\n\
+    impl Bag {\n\
+        pub fn make() -> Self { Bag }\n\
+    }\n\
+}\n\
+fn use_inner() {\n\
+    let _ = inner::check();\n\
+    let _ = crate::inner::check();\n\
+    let _ = inner::Bag::make();\n\
+}\n\
+fn aliased() {\n\
+    let _ = Basket::new(1);\n\
+}\n" as &[u8],
+        )],
+    );
+    let mut index = Index::open(&root).unwrap();
+    index.scan().unwrap();
+    let edges = index.graph(None, Direction::Dependencies, 1).unwrap().edges;
+
+    let self_size = at_line(&edges, 4);
+    assert_eq!(self_size.to.as_str(), "Cart.size");
+    assert_eq!(self_size.status, "Inferred");
+    assert_eq!(self_size.qualifier.as_deref(), Some("Self"));
+    assert_eq!(self_size.evidence, Evidence::Inferred);
+
+    let cart_new = at_line(&edges, 11);
+    assert_eq!(cart_new.to.as_str(), "Cart.new");
+    assert_eq!(cart_new.status, "Inferred");
+    assert!(cart_new.note.contains("path `Cart` matches the owner"));
+
+    let vec_new = at_line(&edges, 12);
+    assert_eq!(vec_new.status, "Unresolved");
+    assert!(vec_new.to_id.is_none());
+    assert_eq!(vec_new.qualifier.as_deref(), Some("Vec"));
+    assert!(vec_new.note.contains("does not name the owner"));
+    assert_eq!(vec_new.evidence, Evidence::Syntax);
+
+    let bare_new = at_line(&edges, 13);
+    assert_eq!(bare_new.to.as_str(), "new");
+    assert_eq!(bare_new.status, "Inferred");
+    assert!(bare_new.qualifier.is_none());
+
+    let turbofish = at_line(&edges, 14);
+    assert_eq!(turbofish.to.as_str(), "Cart.new");
+    assert_eq!(turbofish.status, "Inferred");
+    assert_eq!(turbofish.qualifier.as_deref(), Some("Cart::<u8>"));
+
+    let inner = at_line(&edges, 24);
+    assert_eq!(inner.to.as_str(), "inner.check");
+    assert_eq!(inner.status, "Inferred");
+
+    let crate_path = at_line(&edges, 25);
+    assert_eq!(crate_path.status, "Unresolved");
+    assert!(crate_path.note.contains("crate::inner"));
+
+    let bag = at_line(&edges, 26);
+    assert_eq!(bag.to.as_str(), "inner.Bag.make");
+    assert_eq!(bag.status, "Inferred");
+
+    let alias = at_line(&edges, 29);
+    assert_eq!(alias.status, "Unresolved");
+    assert_eq!(alias.qualifier.as_deref(), Some("Basket"));
+}
+
+#[test]
+fn duplicate_rust_owners_stay_ambiguous() {
+    let root = project(
+        "rust-ambiguous-path",
+        &[
+            (
+                "a.rs",
+                b"struct Cart;\nimpl Cart { fn new() {} }\nfn local() { Cart::new(); }\n"
+                    as &[u8],
+            ),
+            (
+                "b.rs",
+                b"struct Cart;\nimpl Cart { fn new() {} }\nfn other() { Cart::new(); }\n",
+            ),
+            ("c.rs", b"fn far() { Cart::new(); }\n"),
+            (
+                "d.rs",
+                b"struct Item;\nimpl Item { fn make() {} }\nimpl Item { fn make() {} }\n\
+                  fn here() { Item::make(); }\n",
+            ),
+        ],
+    );
+    let mut index = Index::open(&root).unwrap();
+    index.scan().unwrap();
+    let local = index
+        .graph(Some("local"), Direction::Dependencies, 1)
+        .unwrap()
+        .edges;
+    assert_eq!(local[0].status, "Inferred");
+    assert_eq!(local[0].to, "Cart.new");
+    assert!(local[0].note.contains("same file"));
+
+    let far = index
+        .graph(Some("far"), Direction::Dependencies, 1)
+        .unwrap()
+        .edges;
+    assert_eq!(far[0].status, "Unresolved");
+    assert!(far[0]
+        .note
+        .contains("ambiguous: 2 candidates in the project"));
+
+    let here = index
+        .graph(Some("here"), Direction::Dependencies, 1)
+        .unwrap()
+        .edges;
+    assert_eq!(here[0].status, "Unresolved");
+    assert!(here[0]
+        .note
+        .contains("ambiguous: 2 candidates in the same file"));
+}
+
+#[test]
+fn freshness_reports_adds_edits_and_deletes() {
+    let root = project(
+        "freshness",
+        &[
+            ("a.ts", b"function a() {}\n" as &[u8]),
+            ("b.ts", b"function b() {}\n"),
+        ],
+    );
+    let mut index = Index::open(&root).unwrap();
+    let before = index.freshness().unwrap();
+    assert!(before.stale);
+    assert_eq!(before.indexed_files, 0);
+    assert_eq!(before.added, ["a.ts", "b.ts"]);
+
+    index.scan().unwrap();
+    let fresh = index.freshness().unwrap();
+    assert!(!fresh.stale);
+    assert_eq!(fresh.indexed_files, 2);
+
+    fs::write(root.join("a.ts"), "function a() { return 1; }\n").unwrap();
+    fs::remove_file(root.join("b.ts")).unwrap();
+    fs::write(root.join("c.ts"), "function c() {}\n").unwrap();
+    let stale = index.freshness().unwrap();
+    assert!(stale.stale);
+    assert_eq!(stale.changed, ["a.ts"]);
+    assert_eq!(stale.removed, ["b.ts"]);
+    assert_eq!(stale.added, ["c.ts"]);
+
+    index.scan().unwrap();
+    let fresh = index.freshness().unwrap();
+    assert!(!fresh.stale);
+    assert!(fresh.added.is_empty());
+    assert!(fresh.changed.is_empty());
+    assert!(fresh.removed.is_empty());
+}
+
+#[test]
+fn corrupt_index_file_is_rebuilt() {
+    let root = project("corrupt", &[("a.ts", b"function a() {}\n" as &[u8])]);
+    Index::open(&root).unwrap().scan().unwrap();
+    fs::write(root.join(".tracemark/index.db"), b"this is not sqlite").unwrap();
+
+    let mut index = Index::open(&root).unwrap();
+    assert!(index.find("a").unwrap().is_empty());
+    let summary = index.scan().unwrap();
+    assert_eq!(summary.reparsed, 1);
+    assert_eq!(index.find("a").unwrap().len(), 1);
+    assert!(!index.freshness().unwrap().stale);
+}
