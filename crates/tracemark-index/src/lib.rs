@@ -6,7 +6,9 @@
 //! at runtime: the strongest call status is `Inferred`.
 
 mod changes;
+mod guard;
 mod html;
+mod policy;
 mod review;
 
 use std::collections::{HashMap, HashSet};
@@ -21,7 +23,9 @@ use tracemark_domain::{fnv1a_hex, Capabilities, Evidence, FileAnalysis};
 use tracemark_parser::LanguageAdapter;
 
 pub use changes::{Change, ChangeReport, FileChange, SymbolChange};
+pub use guard::{GuardFile, GuardFinding, GuardMode, GuardReport};
 pub use html::render as render_html;
+pub use policy::POLICY_PATH;
 pub use review::{render_markdown, Finding, Recommendation, Review, Severity, RULES};
 
 #[derive(Debug)]
@@ -1667,9 +1671,13 @@ fn refuse_index_sidecars(db: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Writes `.tracemark/.gitignore` only when that name is absent. `create_new`
+/// Writes `.tracemark/.gitignore` when that name is absent. `create_new`
 /// does not follow a symlink that appears at the name, and an existing link
 /// is refused rather than written through.
+///
+/// The old contents `*` also hid `.tracemark/policy.toml`, so a change-guard
+/// policy could not be committed. That exact file becomes `*` plus
+/// `!policy.toml`. Any other contents are left alone.
 fn ensure_index_gitignore(dir: &Path) -> Result<()> {
     let ignore = dir.join(".gitignore");
     match std::fs::symlink_metadata(&ignore) {
@@ -1677,6 +1685,14 @@ fn ensure_index_gitignore(dir: &Path) -> Result<()> {
         Err(error) => return Err(error.into()),
         Ok(_) => {
             require_regular_file_or_absent(&ignore)?;
+            let mut file = open_nofollow(&ignore, true, false, false)?;
+            let mut current = Vec::new();
+            file.read_to_end(&mut current)?;
+            if current == b"*\n" || current == b"*" {
+                let mut file = open_nofollow(&ignore, false, true, false)?;
+                file.set_len(0)?;
+                file.write_all(INDEX_GITIGNORE.as_bytes())?;
+            }
             return Ok(());
         }
     }
@@ -1689,9 +1705,16 @@ fn ensure_index_gitignore(dir: &Path) -> Result<()> {
         Err(error) if is_symlink_open_error(&error) => return Err(index_symlink_error(&ignore)),
         Err(error) => return Err(error.into()),
     };
-    file.write_all(b"*\n")?;
+    file.write_all(INDEX_GITIGNORE.as_bytes())?;
     Ok(())
 }
+
+/// `*` keeps the index database and other tool files out of git. `!policy.toml`
+/// is the exception, so a change-guard policy can be committed.
+const INDEX_GITIGNORE: &str = "\
+*
+!policy.toml
+";
 
 fn is_symlink_open_error(error: &std::io::Error) -> bool {
     // `ErrorKind::FilesystemLoop` is still unstable. These values are `ELOOP`.

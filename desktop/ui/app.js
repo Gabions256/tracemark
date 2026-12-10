@@ -258,6 +258,13 @@ function renderReview(review) {
             el("span", { class: `pill sev-${s.toLowerCase()}`, text: `${counts[s]} ${s.toLowerCase()}` }))))),
     el("p", { class: "muted", text: `Compared with ${review.changes.base} (${short}) · ${review.changes.files.length} file(s) changed` }),
   ];
+  if (review.guard) {
+    const guard = review.guard;
+    const line = guard.trusted_policy
+      ? `Change guard: policy version ${guard.version}, ${guard.mode}, ${guard.violations} violation(s), ${guard.in_scope} in scope. A path inside the allowed scope is not proof the change is correct.`
+      : "Change guard: no trusted policy at this baseline, so nothing was authorised. This is not a pass.";
+    parts.push(el("p", { class: "muted", text: line }));
+  }
   if (review.findings.length) {
     parts.push(el("ul", { class: "findings" }, ...review.findings.map((f) => {
       const card = el("li", { class: `finding sev-border-${f.severity.toLowerCase()}` },

@@ -80,12 +80,12 @@
             <input id="base" type="text" value="HEAD" spellcheck="false">
           </div>
           <button id="run-review" class="btn primary" type="submit">Review change</button>
-          <p class="hint">Use <code>HEAD</code> for your last commit, or a branch such as <code>main</code>.</p>
+          <p class="hint">Use <code>HEAD</code> for your last commit, or a branch such as <code>main</code>. Change guard uses the policy committed at that commit.</p>
         </form>
         <div id="review-result" aria-live="polite">
           <div class="empty">
-            <p>Review checks the change with fixed rules and lists each risk with the exact call sites behind it.</p>
-            <p class="muted">It does not run, build or test the code, and no AI is involved.</p>
+            <p>Review checks the change with fixed rules and the change-guard policy, and lists each risk with the evidence behind it.</p>
+            <p class="muted">It does not run, build or test the code, and no AI is involved. A path inside the allowed scope is not proof the change is correct.</p>
           </div>
         </div>
       </div>

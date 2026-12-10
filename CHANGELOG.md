@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### Added
+
+- `tracemark guard` compares the working tree with `.tracemark/policy.toml` at a baseline commit. The policy names allowed paths, protected paths, exclusions and explicit exceptions. Version 1 is the only version this build reads. `warn` is the default and exits 0. `enforce` exits 3 when a violation exists. That exit is not a claim that an in-scope change is correct.
+- A protected path is not overridden by an allowed path or an exclusion. Only an exception in the trusted policy can. The policy file cannot be excepted. A rename is judged on both paths. Added, modified, deleted, staged and untracked files are included. Patterns are case-sensitive and use `/`.
+- The rules come from the policy committed at the baseline. With no `--base`, that commit is the one named by the committed policy (`baseline`, or `HEAD` when the field is absent). A working-tree edit cannot widen the scope, drop a protected path, or add an exception. A malformed or unsupported policy is an error. It is not treated as an empty allow-list.
+- `tracemark review`, its Markdown and JSON, the desktop review screen and the read-only MCP tool `tracemark_guard` use the same decision. `review` exits 3 when the trusted policy sets `enforce` and a violation exists, in addition to `--fail-on`.
+- `.tracemark/.gitignore` is `*` plus `!policy.toml`, so the policy can be committed and the index database stays ignored. A file that is still exactly `*` is updated on the next open. Any other contents are left alone.
+
 ### Fixed
 
 - Rust path calls are linked only when the path is the indexed owner of that symbol. `Vec::new()` no longer links to an unrelated project function named `new`. `use` aliases, type aliases and longer paths such as `crate::mod::f` stay unresolved, and the note says why. `Self::f()` is linked only from a method, so a module function's `Self` is not a call to a type of the same name. A removed function is no longer flagged as still called because of a library path, or because of `Self` in a module.

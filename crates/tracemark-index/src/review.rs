@@ -10,6 +10,7 @@ use std::collections::HashSet;
 use serde::Serialize;
 use tracemark_domain::Evidence;
 
+use crate::guard::{self, GuardReport};
 use crate::{Change, ChangeReport, Edge, Index, Result};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -96,6 +97,31 @@ pub const RULES: &[Rule] = &[
         severity: Severity::Info,
         checks: "A changed file that no language adapter reads, or that could not be parsed.",
     },
+    Rule {
+        id: "protected-path",
+        severity: Severity::High,
+        checks: "A changed path matches a protected pattern in the trusted baseline policy. An allowed path or an exclusion does not override it.",
+    },
+    Rule {
+        id: "outside-scope",
+        severity: Severity::Medium,
+        checks: "A changed path is not allowed, protected or excluded by the trusted policy.",
+    },
+    Rule {
+        id: "policy-changed",
+        severity: Severity::High,
+        checks: "The policy file was added, modified or deleted relative to the baseline. The working-tree copy is not the policy that was applied.",
+    },
+    Rule {
+        id: "unsafe-path",
+        severity: Severity::High,
+        checks: "A changed path is absolute, escapes the project with `..`, or is otherwise not a relative project path. It is not treated as allowed.",
+    },
+    Rule {
+        id: "protected-exception",
+        severity: Severity::Info,
+        checks: "A protected path also matches an exception in the trusted policy. The exception is visible. It is not proof the change is correct.",
+    },
 ];
 
 #[derive(Debug, Serialize)]
@@ -120,6 +146,9 @@ pub struct Review {
     pub findings: Vec<Finding>,
     pub rules: &'static [Rule],
     pub changes: ChangeReport,
+    /// Path decision for the same baseline. An absent policy does not add a
+    /// review finding; the report still says nothing was authorised.
+    pub guard: GuardReport,
     pub limitations: Vec<&'static str>,
 }
 
@@ -138,9 +167,27 @@ const MAX_SITES: usize = 20;
 impl Index {
     /// Rescans, compares the working tree with `base`, and applies `RULES`.
     pub fn review(&mut self, base: &str, depth: u32) -> Result<Review> {
+        let guard = self.guard(Some(base))?;
         let changes = self.changes(base, depth.max(1))?;
         let touched: HashSet<&str> = changes.files.iter().map(|f| f.path.as_str()).collect();
         let mut findings = Vec::new();
+        for item in &guard.findings {
+            // `no-trusted-policy` stays on `guard` so a repository without a
+            // policy keeps the same review findings as before.
+            if item.rule == "no-trusted-policy" {
+                continue;
+            }
+            findings.push(Finding {
+                rule: item.rule,
+                severity: item.severity,
+                path: item.path.clone(),
+                line: 0,
+                symbol: None,
+                message: item.message.clone(),
+                evidence: item.evidence,
+                sites: Vec::new(),
+            });
+        }
 
         for file in &changes.files {
             let finding =
@@ -289,13 +336,16 @@ impl Index {
                 "No rule flagged a risk. That is not proof the change is correct: the code was not run, built or tested.".to_string(),
             ),
         };
+        let mut limitations = LIMITATIONS.to_vec();
+        limitations.extend_from_slice(guard::REVIEW_LIMITS);
         Ok(Review {
             recommendation,
             reason,
             findings,
             rules: RULES,
             changes,
-            limitations: LIMITATIONS.to_vec(),
+            guard,
+            limitations,
         })
     }
 
@@ -353,6 +403,7 @@ pub fn render_markdown(review: &Review) -> String {
         code(short),
         review.changes.files.len()
     );
+    out.push_str(&format!("Change guard: {}.\n\n", review.guard.summary()));
     if review.findings.is_empty() {
         out.push_str("No findings.\n\n");
     } else {

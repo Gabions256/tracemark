@@ -7,7 +7,7 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand, ValueEnum};
 
 mod mcp;
-use tracemark_index::{Direction, Edge, Index, Review, Severity};
+use tracemark_index::{Direction, Edge, GuardReport, Index, Review, Severity};
 
 #[derive(Parser)]
 #[command(
@@ -64,8 +64,18 @@ enum Command {
         #[arg(long, default_value_t = 1)]
         depth: u32,
     },
+    /// Compare the working tree with the trusted change-guard policy.
+    /// An in-scope path is not proof the change is correct. Nothing is run,
+    /// built or tested. Warns unless the trusted policy sets `enforce`.
+    Guard {
+        /// Commit whose policy is trusted. When omitted, the committed
+        /// policy's `baseline` is used, or HEAD when that file names none.
+        #[arg(long)]
+        base: Option<String>,
+    },
     /// Review the change since a git commit: findings from fixed rules and a
     /// recommendation. Structure only: nothing is run, built or tested.
+    /// Also applies the change-guard policy at `--base`.
     Review {
         /// Commit to compare the working tree with.
         #[arg(long, default_value = "HEAD")]
@@ -146,6 +156,47 @@ fn print_json<T: serde::Serialize>(value: &T) -> tracemark_index::Result<()> {
     Ok(())
 }
 
+fn print_guard(report: &GuardReport) {
+    let short = report.base_commit.get(..7).unwrap_or(&report.base_commit);
+    println!(
+        "Change guard compared the working tree with {} ({short}).",
+        report.base
+    );
+    println!("{}.", report.summary());
+    if report.files.is_empty() {
+        println!("No changed files.");
+    }
+    for file in &report.files {
+        match &file.old_path {
+            Some(old) => println!(
+                "\n{} {old} -> {}  [{}]",
+                file.status, file.path, file.classification
+            ),
+            None => println!("\n{} {}  [{}]", file.status, file.path, file.classification),
+        }
+        if file.staged {
+            println!("  staged");
+        }
+        if !file.note.is_empty() {
+            println!("  {}", file.note);
+        }
+    }
+    for finding in &report.findings {
+        println!(
+            "\n{:<8} {}  {}  [{}]",
+            finding.severity.label().to_uppercase(),
+            finding.rule,
+            finding.path,
+            finding.evidence.label()
+        );
+        println!("  {}", finding.message);
+    }
+    println!("\nLimitations:");
+    for limitation in &report.limitations {
+        println!("- {limitation}");
+    }
+}
+
 fn print_review(review: &Review) {
     let changes = &review.changes;
     let short = changes.base_commit.get(..7).unwrap_or(&changes.base_commit);
@@ -156,6 +207,7 @@ fn print_review(review: &Review) {
         changes.base,
         changes.files.len()
     );
+    println!("Change guard: {}.", review.guard.summary());
     for f in &review.findings {
         let place = if f.line > 0 {
             format!("{}:{}", f.path, f.line)
@@ -208,7 +260,11 @@ fn run(cli: Cli) -> tracemark_index::Result<()> {
     };
     let scans = matches!(
         cli.command,
-        Command::Scan { .. } | Command::Changes { .. } | Command::Review { .. } | Command::Mcp
+        Command::Scan { .. }
+            | Command::Changes { .. }
+            | Command::Review { .. }
+            | Command::Guard { .. }
+            | Command::Mcp
     );
     if !scans && !Index::exists(&root) {
         return Err(tracemark_index::Error(format!(
@@ -404,8 +460,22 @@ fn run(cli: Cli) -> tracemark_index::Result<()> {
                 FailOn::High => Some(Severity::High),
                 FailOn::Medium => Some(Severity::Medium),
             };
-            if threshold.is_some_and(|t| review.findings.iter().any(|f| f.severity >= t)) {
+            if review.guard.blocked
+                || threshold.is_some_and(|t| review.findings.iter().any(|f| f.severity >= t))
+            {
                 // exit() skips destructors, so flush what was printed first.
+                std::io::Write::flush(&mut std::io::stdout())?;
+                std::process::exit(3);
+            }
+        }
+        Command::Guard { base } => {
+            let report = index.guard(base.as_deref())?;
+            if cli.json {
+                print_json(&report)?;
+            } else {
+                print_guard(&report);
+            }
+            if report.blocked {
                 std::io::Write::flush(&mut std::io::stdout())?;
                 std::process::exit(3);
             }

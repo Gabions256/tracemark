@@ -1,6 +1,6 @@
 # Capability inventory
 
-Status date: 10 December 2026 (Africa/Kampala). Tree: package 0.5.0, index schema 5, on the foundation branch. This file describes the code, not a release. Linux tests in that session are listed in the roadmap. Windows and macOS are CI, not this machine.
+Status date: 10 December 2026 (Africa/Kampala). Tree: package 0.5.0, index schema 5. This file describes the code, not a release. Linux and macOS results are CI, not this machine.
 
 Statuses:
 
@@ -38,14 +38,14 @@ Statuses:
 | HTML and JSON report | Verified | `html.rs`, `Index::report` | No scripts, no network. No runtime or test evidence inside it. |
 | MCP tools on stdio | Verified for the JSON-RPC handler | `tracemark-cli` `mcp.rs` | The local test speaks JSON-RPC to the binary. Claude Code and Codex were not connected. Protocol versions offered: 2025-06-18, 2025-03-26, 2024-11-05. The spec repo also contains 2025-11-25 and 2026-07-28, which this server does not advertise. An unreadable path adds an `Incomplete:` text block. |
 | Desktop explore and review | Implemented, lightly verified | `desktop/` | The symbol list and detail view return paths that could not be read. This session did not open the window. CI's desktop workflow is what builds it. |
-| GitHub Action review comment | Implemented, lightly verified | `action.yml` | It updates the latest comment that starts with its marker, including one a person wrote. That bug is fixed only on unmerged pull request #21. |
+| GitHub Action review comment | Implemented, lightly verified | `action.yml` | The comment is updated only when the token's account owns it. `github-actions[bot]` is used only for the workflow's automatic token when the login lookup is empty. A custom token with no usable login does not post or change a comment. Python 3 is required. |
 | Evidence classes RuntimeObserved, TestResult, AiSuggestion | Missing as producers | `tracemark-domain` | The names exist so later code cannot invent a new scale. Nothing emits them. |
 
 ## Asked for, not built yet
 
 | Capability | Status | Why it waits |
 | --- | --- | --- |
-| Change guard (allowed and protected paths) | Missing | Next product milestone. The review rules are fixed, not a policy file. |
+| Change guard (allowed and protected paths) | Verified | `tracemark guard`, also applied by `review`, the desktop review screen and `tracemark_guard`. Rules come from `.tracemark/policy.toml` at the baseline commit. A working-tree edit is not applied. Protected paths beat allows and exclusions. Enforcement is opt-in and is not a correctness claim. |
 | Architecture guard (import rules) | Missing | Same. A rule that presentation must not import a database needs a policy format and tests. |
 | Test recommendations beyond `no-test-calls` | Partial | The info rule is a filename and name heuristic. It is not coverage, and it does not rank tests. |
 | Authorised test execution | Missing | Must not run because an agent asked for analysis. Needs an explicit permission model. |
@@ -61,7 +61,7 @@ Statuses:
 
 ## Validation integration after Milestone A
 
-Milestone A is on `main` as merge `25564774f663d4efb5734c968e4be0e4d9c07eab` (candidate `28032cfae16709ed728a728093c730c1069517e4`). This branch adds the rest of pull request #21: Windows `CREATE_NO_WINDOW` on git, Action comment ownership, crates.io `description` and `repository` on the library crates, and the four 0.6.0 reports. Comment selection needs Python 3 on the runner, and the ownership tests need it too. `github-actions[bot]` is used only when the user lookup is empty and the supplied token equals the workflow's automatic token. A custom token with no usable login does not post or change a comment. It does not replace schema 5 recovery. Do not treat a report sentence "Rust `Type::f()` is matched on `f` alone" as the current product: that was true of 0.5.0 and ADR 0010 corrected it. Pull request #21 itself stays open until the owner closes it.
+Pull request #23 is merged. Canonical `main` at the start of change guard is `5a13a13db999c995d0e0e5217525b7d13b475e93`, which contains candidate `577ae6941eb67025cf65ee4517062c9e5ed39090`. Milestone A remains `25564774f663d4efb5734c968e4be0e4d9c07eab` (candidate `28032cfae16709ed728a728093c730c1069517e4`). Schema 5 recovery was not replaced. Do not treat a report sentence "Rust `Type::f()` is matched on `f` alone" as the current product: that was true of 0.5.0 and ADR 0010 corrected it. Pull request #21's remaining behaviour is on `main`. Closing that pull request is the owner's decision.
 
 The concurrent recovery test uses two threads in one process, not two operating-system processes. Fallback replacement after an error other than `NotADatabase` or `DatabaseCorrupt` still requires a full 16-byte read that is not the SQLite header. Those two SQLite codes are their own recovery path.
 

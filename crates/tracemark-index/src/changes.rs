@@ -92,30 +92,10 @@ const LIMITATIONS: &[&str] = &[
 impl Index {
     /// Rescans the project, then compares the working tree with `base`.
     pub fn changes(&mut self, base: &str, depth: u32) -> Result<ChangeReport> {
-        // An option-like ref would be read by git as a flag.
-        if base.is_empty() || base.starts_with('-') {
-            return Err(Error(format!("invalid --base `{base}`")));
-        }
         let root = self.root.clone();
-        let commit = git_text(
-            &root,
-            &[
-                "rev-parse",
-                "--verify",
-                "--quiet",
-                "--end-of-options",
-                &format!("{base}^{{commit}}"),
-            ],
-        )
-        .map_err(|_| {
-            Error(format!(
-                "`{base}` is not a commit in a git repository at {}",
-                root.display()
-            ))
-        })?;
-        let commit = commit.trim().to_string();
+        let commit = resolve_commit(&root, base)?;
 
-        let mut entries = diff(&root, &commit)?;
+        let mut entries = diff_name_status(&root, &commit, false)?;
         let untracked = git(
             &root,
             &[
@@ -364,26 +344,102 @@ fn slice(text: &str, range: SourceRange) -> &str {
     text.get(start..end.max(start)).unwrap_or("")
 }
 
-type Entry = (&'static str, Option<String>, String);
+pub(crate) type DiffEntry = (&'static str, Option<String>, String);
 
-fn diff(root: &Path, commit: &str) -> Result<Vec<Entry>> {
+/// `cached` compares the index with `commit`. Otherwise the working tree.
+pub(crate) fn diff_name_status(root: &Path, commit: &str, cached: bool) -> Result<Vec<DiffEntry>> {
+    let mut args = vec![
+        "diff",
+        "--name-status",
+        "-z",
+        "-M",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--relative",
+    ];
+    if cached {
+        args.push("--cached");
+    }
+    args.push(commit);
+    args.push("--");
+    args.push(".");
+    parse_name_status(&git(root, &args)?)
+}
+
+pub(crate) fn untracked_paths(root: &Path) -> Result<Vec<String>> {
     let out = git(
         root,
         &[
-            "diff",
-            "--name-status",
+            "ls-files",
             "-z",
-            "-M",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--relative",
-            commit,
+            "--others",
+            "--exclude-standard",
             "--",
             ".",
         ],
     )?;
+    Ok(split_z(&out))
+}
+
+pub(crate) fn resolve_commit(root: &Path, base: &str) -> Result<String> {
+    // An option-like ref would be read by git as a flag.
+    if base.is_empty() || base.starts_with('-') {
+        return Err(Error(format!("invalid --base `{base}`")));
+    }
+    let commit = git_text(
+        root,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            "--end-of-options",
+            &format!("{base}^{{commit}}"),
+        ],
+    )
+    .map_err(|_| {
+        Error(format!(
+            "`{base}` is not a commit in a git repository at {}",
+            root.display()
+        ))
+    })?;
+    Ok(commit.trim().to_string())
+}
+
+/// True when `ancestor` is an ancestor of `descendant`, including equality.
+pub(crate) fn is_ancestor(root: &Path, ancestor: &str, descendant: &str) -> Result<bool> {
+    let output = git_command(root)
+        .args(["merge-base", "--is-ancestor", ancestor, descendant])
+        .output()
+        .map_err(|e| Error(format!("cannot run git: {e}")))?;
+    match output.status.code() {
+        Some(0) => Ok(true),
+        Some(1) => Ok(false),
+        _ => Err(Error(format!(
+            "git merge-base: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ))),
+    }
+}
+
+pub(crate) fn git_blob(root: &Path, commit: &str, path: &str) -> Result<Option<Vec<u8>>> {
+    let spec = format!("{commit}:./{path}");
+    let output = git_command(root)
+        .args(["cat-file", "blob", &spec])
+        .output()
+        .map_err(|e| Error(format!("cannot run git: {e}")))?;
+    if output.status.success() {
+        return Ok(Some(output.stdout));
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if stderr.contains("does not exist") || stderr.contains("exists on disk, but not in") {
+        return Ok(None);
+    }
+    Err(Error(format!("git cat-file: {}", stderr.trim())))
+}
+
+fn parse_name_status(out: &[u8]) -> Result<Vec<DiffEntry>> {
     let malformed = || Error("unexpected git diff output".into());
-    let mut parts = split_z(&out).into_iter();
+    let mut parts = split_z(out).into_iter();
     let mut entries = Vec::new();
     while let Some(code) = parts.next() {
         let path = parts.next().ok_or_else(malformed)?;
@@ -391,6 +447,7 @@ fn diff(root: &Path, commit: &str) -> Result<Vec<Entry>> {
             Some('A') => ("added", None, path),
             Some('D') => ("deleted", None, path),
             Some('R') => ("renamed", Some(path), parts.next().ok_or_else(malformed)?),
+            Some('C') => ("copied", Some(path), parts.next().ok_or_else(malformed)?),
             // M, T (type change) and anything else: compare both sides.
             _ => ("modified", None, path),
         });
@@ -410,8 +467,7 @@ fn git_text(root: &Path, args: &[&str]) -> Result<String> {
     Ok(String::from_utf8_lossy(&git(root, args)?).into_owned())
 }
 
-/// Runs a read-only git command in `root`. Never through a shell.
-fn git(root: &Path, args: &[&str]) -> Result<Vec<u8>> {
+fn git_command(root: &Path) -> Command {
     let mut command = Command::new("git");
     // A windowed app (the desktop) would otherwise open a console for every
     // git call. CREATE_NO_WINDOW is 0x08000000. The output is piped either way.
@@ -420,16 +476,22 @@ fn git(root: &Path, args: &[&str]) -> Result<Vec<u8>> {
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x0800_0000);
     }
-    let output = command
+    command
         .arg("-C")
         .arg(root)
         // fsmonitor is a repository setting that can start another program.
         .args(["-c", "core.fsmonitor=false", "-c", "core.quotepath=false"])
-        .args(args)
         // Do not rewrite .git/index while reading, and never prompt.
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env("GIT_TERMINAL_PROMPT", "0")
-        .stdin(Stdio::null())
+        .stdin(Stdio::null());
+    command
+}
+
+/// Runs a read-only git command in `root`. Never through a shell.
+pub(crate) fn git(root: &Path, args: &[&str]) -> Result<Vec<u8>> {
+    let output = git_command(root)
+        .args(args)
         .output()
         .map_err(|e| Error(format!("cannot run git: {e}")))?;
     if !output.status.success() {

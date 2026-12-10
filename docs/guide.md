@@ -25,7 +25,7 @@ Everything runs on your computer. Nothing is uploaded, and no AI is involved.
 
 1. Make or receive the change in your project (for example, let an AI agent edit it).
 2. Open the **Review a change** tab. Leave `HEAD` to compare with your last commit, or type a branch such as `main`.
-3. Click **Review**. You get one of four recommendations:
+3. Click **Review**. The same screen also applies the change-guard policy committed at that baseline, when the project has one. You get one of four recommendations:
 
 | Recommendation | Meaning |
 | --- | --- |
@@ -53,6 +53,7 @@ Tracemark never says code works. It shows what is written, what is connected, an
     tracemark graph dependents handleCheckout     # what calls it
     tracemark explain function handleCheckout     # its structure and limits
     tracemark review --base main                  # check a change
+    tracemark guard                               # allowed and protected paths
     tracemark report --format html > report.html  # a page to share
 
 Add `--json` to any command for machine-readable output.
@@ -75,6 +76,7 @@ The agent can then find symbols, follow calls and review its own edits before ca
 - Rust `Vec::new()` is not linked to a project function named `new`. A path call is linked only when that path is the owner of the symbol. `Self::f()` is linked only from a method.
 - JSX such as `<Card />` is not a call. A React component used only in JSX shows no callers; that does not mean it is unused.
 - `review` does not check imports. Renaming or deleting a file whose importers still use the old path is not flagged.
+- Change guard reads `.tracemark/policy.toml` from the baseline commit. A working-tree edit of that file does not authorise the change. A path inside the allowed list is not proof the change is correct. With no `--base`, the committed policy's `baseline` is used.
 - Rust calls inside macros (`println!`, `assert!`) are not seen.
 - `symbols`, `graph`, `explain` and `report` refuse a stale index, and they refuse an index that has never finished a scan. Scan again, or pass `--allow-stale` to read a finished scan that is now out of date. `--allow-stale` does not invent a scan that never happened.
 - Rust and Python imports are not resolved to files.

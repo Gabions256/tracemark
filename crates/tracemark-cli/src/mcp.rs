@@ -24,7 +24,9 @@ links as leads to verify, not facts. A Rust path call such as Vec::new() stays u
 path is the indexed owner of a project symbol. Self::f() is linked only from a method. JSX such as \
 <Card /> is not a call. Tools rescan \
 changed files before answering. A second text block starting with \"Incomplete:\" means some paths \
-could not be read. Nothing is run, built or tested, and no code leaves this machine.";
+could not be read. tracemark_guard decides allowed, protected, excluded and exception paths from the \
+policy committed at the baseline, never from an uncommitted policy edit. A path inside the allowed \
+scope is not proof the change is correct. Nothing is run, built or tested, and no code leaves this machine.";
 
 pub fn serve(index: &mut Index) -> tracemark_index::Result<()> {
     let mut stdout = std::io::stdout().lock();
@@ -137,8 +139,14 @@ fn tools() -> Value {
         },
         {
             "name": "tracemark_review",
-            "description": "Review the change since a git commit with fixed rules: findings with evidence and a recommendation. Use before declaring a change done. Structure only: it does not run or test code.",
+            "description": "Review the change since a git commit with fixed rules: findings with evidence and a recommendation. Also applies the change-guard policy at that commit. Use before declaring a change done. Structure only: it does not run or test code. An in-scope path is not proof the change is correct.",
             "inputSchema": { "type": "object", "properties": { "base": base, "depth": depth } },
+            "annotations": read_only,
+        },
+        {
+            "name": "tracemark_guard",
+            "description": "Compare the working tree with the trusted change-guard policy. Allowed, protected, excluded and exception paths come from the policy at the baseline commit, never from an uncommitted edit of that file. Omit base to use the baseline the committed policy names. An in-scope path is not proof the change is correct. Does not run or test code.",
+            "inputSchema": { "type": "object", "properties": { "base": { "type": "string", "description": "Git commit whose policy is trusted. Omit to use the baseline named by the committed policy, or HEAD when that file names none." } } },
             "annotations": read_only,
         },
     ])
@@ -209,6 +217,7 @@ fn call(index: &mut Index, params: &Value) -> Result<Value, String> {
         }
         "tracemark_changes" => index.changes(&base, depth).and_then(to_value),
         "tracemark_review" => index.review(&base, depth.max(2)).and_then(to_value),
+        "tracemark_guard" => index.guard(text("base").as_deref()).and_then(to_value),
         other => return Err(format!("unknown tool `{other}`")),
     };
     Ok(match outcome {
