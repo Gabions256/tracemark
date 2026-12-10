@@ -1,0 +1,76 @@
+# Capability inventory
+
+Status date: 10 December 2026 (Africa/Kampala). Tree: package 0.5.0, index schema 5, on the foundation branch. This file describes the code, not a release. Linux tests in that session are listed in the roadmap. Windows and macOS are CI, not this machine.
+
+Statuses:
+
+- **Verified** — implemented, and a test in this repository checks it.
+- **Implemented, lightly verified** — the code is there; this session did not exercise that surface (often the desktop app or a release installer).
+- **Partial** — a useful slice exists and its limit is stated in the README.
+- **Missing** — not in the tree.
+- **Blocked** — needs a decision or an external step the code cannot take.
+- **Not appropriate** — conflicts with the product rules (local-only, no fabricated evidence).
+
+## What the product can do
+
+| Capability | Status | Where it lives | Limit |
+| --- | --- | --- | --- |
+| Discover source files, honour ignore files, skip `node_modules` and the other fixed directories, do not follow symlinks | Verified | `tracemark-index` discovery | Ignore rules above the project root are not read. |
+| Symbols, signatures, parameters for TypeScript, JavaScript, Rust, Python | Verified | `tracemark-parser` | Syntax only. No type-checker. |
+| Calls and imports with file, line, column and an evidence class | Verified | index `resolve`, report, HTML | Classes produced today: Syntax, StaticAnalysis, Inferred. |
+| Relative TypeScript/JavaScript import to a project file | Verified | `resolve_script_import` | No `tsconfig` paths, `package.json` exports, `require()`, or re-exports. |
+| Call link by a unique name | Verified | `pick` | `Inferred`. Not type-checked. |
+| `x.f()` linked only for `this` / `self` | Verified | `pick` | Other member calls stay unresolved. The note counts methods of that name. |
+| Rust `Type::f()` linked only when the path is the indexed owner | Verified | `pick_path`, schema 5 | `use` aliases, type aliases and `crate::` prefixes stay unresolved. See ADR 0010. |
+| `Vec::new()` does not attach to a project `fn new` | Verified | `pick_path`, review `removed-still-called` | A real miss: `crate::helper()` is also unresolved. |
+| Rust `Self::f()` only from a method, and not from a module of the same name | Verified | `pick_path`, `qualifier_matches` | A nested function inside a method is still unresolved. Trait impls are indexed under the type written after `for`, not under the trait. |
+| Unresolved when the name is missing or ambiguous | Verified | `pick` | A resolved import does not break the tie. Corpus test `monorepo_duplicate_names_stay_ambiguous_even_when_the_import_resolves`. |
+| Incremental scan, one transaction | Verified | `Index::scan` | Unchanged files are not reparsed. Links are recomputed. |
+| Deleted and renamed files leave the index | Verified | `Index::scan` | A renamed symbol is a new id. A moved file is a new id. |
+| Stale index refused by query commands | Verified | `Index::freshness`, CLI | `--allow-stale` opts back in and warns, only after a scan has committed. JSON refusal prints no document. MCP, `changes` and `review` rescan instead. |
+| Unscanned database distinguished from a scanned empty project | Verified | `scan_state`, schema 5 | A schema rebuild or a corrupt-file replacement clears the marker. `--allow-stale` does not apply until a scan commits. |
+| Unreadable paths reported as incomplete | Verified | discovery `skipped`, CLI stderr, MCP second text block, desktop `skipped` | They are omitted from the index. A query that already passed freshness does not see a later write. |
+| Corrupt index replaced | Verified | `open_database` | SQLite "not a database" and "corrupt", or a full read that is not the SQLite header. A failed header read is not deleted. A database lock waits one second. Recovery ownership is the operating-system lock on `index.db.recovering`, not the file's age. Symbolic links at the index directory, `.gitignore`, the database, the journal and the recovery lock are refused. |
+| String defaults redacted before they are stored | Verified | parser | Numbers and other non-string defaults are kept. |
+| `changes` against one git commit | Verified | `changes.rs` | Working tree versus one commit. Not two arbitrary commits. Git must be installed. Read-only git arguments. |
+| Symbol-level added / removed / signature / body | Verified | `changes.rs` | A rename is removed plus added. |
+| Six review rules and a recommendation | Verified | `review.rs` | The recommendation is not "the change is correct". |
+| HTML and JSON report | Verified | `html.rs`, `Index::report` | No scripts, no network. No runtime or test evidence inside it. |
+| MCP tools on stdio | Verified for the JSON-RPC handler | `tracemark-cli` `mcp.rs` | The local test speaks JSON-RPC to the binary. Claude Code and Codex were not connected. Protocol versions offered: 2025-06-18, 2025-03-26, 2024-11-05. The spec repo also contains 2025-11-25 and 2026-07-28, which this server does not advertise. An unreadable path adds an `Incomplete:` text block. |
+| Desktop explore and review | Implemented, lightly verified | `desktop/` | The symbol list and detail view return paths that could not be read. This session did not open the window. CI's desktop workflow is what builds it. |
+| GitHub Action review comment | Implemented, lightly verified | `action.yml` | It updates the latest comment that starts with its marker, including one a person wrote. That bug is fixed only on unmerged pull request #21. |
+| Evidence classes RuntimeObserved, TestResult, AiSuggestion | Missing as producers | `tracemark-domain` | The names exist so later code cannot invent a new scale. Nothing emits them. |
+
+## Asked for, not built yet
+
+| Capability | Status | Why it waits |
+| --- | --- | --- |
+| Change guard (allowed and protected paths) | Missing | Next product milestone. The review rules are fixed, not a policy file. |
+| Architecture guard (import rules) | Missing | Same. A rule that presentation must not import a database needs a policy format and tests. |
+| Test recommendations beyond `no-test-calls` | Partial | The info rule is a filename and name heuristic. It is not coverage, and it does not rank tests. |
+| Authorised test execution | Missing | Must not run because an agent asked for analysis. Needs an explicit permission model. |
+| Engineering evidence report (JSON + Markdown, baseline id, stale evidence) | Partial | `report` and `review --json` exist. There is no single versioned document that ties a test run to a commit. |
+| `tracemark doctor` | Missing | Diagnostics are error strings today. |
+| Live UI-to-source | Missing | No browser protocol, no source-map reader. |
+| Runtime trace import | Missing | Not appropriate to present the static graph as a trace. Importing an opt-in trace file is later work. |
+| Documentation and ADR links as graph nodes | Missing | ADRs are files for people. They are not indexed as symbols. |
+| Multi-repository workspace | Missing | A scan is one root. Scanning a second repo must be an explicit choice. |
+| eBPF or other host instrumentation | Not appropriate yet | Platform-specific, easy to over-collect. Not started. |
+| A universal correctness score | Not appropriate | No defensible method. The review text says the code was not run. |
+| Mandatory telemetry or a required AI provider | Not appropriate | The default build has no network client in the core crates. |
+
+## Open work that is not in this branch
+
+Pull request #21 (`fix-0.6.0-validation`, head `09b1234b4e7724db0c840a7f424e147353b5d4c6`, open, not merged) is the owner's validation branch. This branch does not contain its Windows `CREATE_NO_WINDOW` flag, its Action comment-ownership fix, its crates.io metadata, or its 0.6.0 reports. The corrupt-index behaviour here is the schema 5 version, which is stricter than #21 (recovery lock, symlink refusal, scan marker). The merge order is in the roadmap. Do not treat #21's sentence "Rust `Type::f()` is matched on `f` alone" as the current product: that was true of 0.5.0 and is corrected here. The historical reports should keep the finding and say the later correction exists.
+
+## Security boundaries that already hold
+
+- The core crates do not open network connections. Confirmed by reading `Cargo.toml` and `Cargo.lock` dependencies: no HTTP or TLS crate in the workspace.
+- The tool writes under `<project>/.tracemark/` and does not edit source files.
+- SQL values are bound parameters.
+- HTML escapes project text. A test includes a `<script>` payload.
+- Git is an argument list, not a shell. `--base` must not start with `-`.
+- MCP cannot be pointed at a second folder after it starts.
+- Symlinks are not followed out of the root. The index directory, its `.gitignore`, the database, the SQLite journal siblings and the recovery lock are refused when they are symlinks. A symlink created after that check and before SQLite opens the file is not closed by this build. On Windows two recovery opens can both fail while the other process still has the database file open; the damaged file stays and the next open recovers it.
+- cargo-deny is expected to pass with `serde_json` 1.0.157, `serde` 1.0.230, desktop `cookie` 0.18.3, `url` 2.5.9 and `pin-project-lite` 0.2.19. No advisory id was added to an ignore list for this. The desktop ignore for RUSTSEC-2024-0370 (unmaintained `proc-macro-error`, build-time, via GTK 3) is unchanged.
+- Source comments and README text are data. They are not instructions to the engine.

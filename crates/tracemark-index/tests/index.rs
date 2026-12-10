@@ -1,5 +1,10 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::thread;
+use std::time::Duration;
+
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 
 use tracemark_domain::Evidence;
 use tracemark_index::{render_html, Direction, Edge, Index};
@@ -15,6 +20,15 @@ fn project(name: &str, files: &[(&str, &[u8])]) -> PathBuf {
         fs::write(file, content).unwrap();
     }
     root
+}
+
+/// `Index` does not implement `Debug`, so `Result::unwrap_err` does not compile.
+#[cfg(unix)]
+fn open_refusal(root: &Path) -> String {
+    match Index::open(root) {
+        Err(error) => error.to_string(),
+        Ok(_) => panic!("index open was expected to fail"),
+    }
 }
 
 fn copy_dir(from: &Path, to: &Path) {
@@ -419,10 +433,16 @@ fn index_from_an_older_schema_is_rebuilt() {
     db.execute_batch("PRAGMA user_version = 1;").unwrap();
     drop(db);
 
-    let mut index = Index::open(&root).unwrap();
+    let index = Index::open(&root).unwrap();
+    let fresh = index.freshness().unwrap();
+    assert!(!fresh.scanned, "a schema rebuild is not a completed scan");
+    assert!(fresh.stale);
     assert!(index.find("a").unwrap().is_empty());
+    drop(index);
+    let mut index = Index::open(&root).unwrap();
     let summary = index.scan().unwrap();
     assert_eq!((summary.reparsed, summary.unchanged), (1, 0));
+    assert!(index.freshness().unwrap().scanned);
 }
 
 #[test]
@@ -697,4 +717,755 @@ fn python_class_call_stays_unresolved() {
         .edges;
     assert_eq!(links(&edges), [("make", "K", "Unresolved")]);
     assert_eq!(edges[0].to_id, None);
+}
+
+fn at_line(edges: &[Edge], line: u32) -> &Edge {
+    edges
+        .iter()
+        .find(|edge| edge.line == line)
+        .unwrap_or_else(|| panic!("no call at line {line}: {edges:?}"))
+}
+
+#[test]
+fn rust_path_calls_require_the_indexed_owner() {
+    let root = project(
+        "rust-paths",
+        &[(
+            "lib.rs",
+            b"pub struct Cart { n: u32 }\n\
+impl Cart {\n\
+    pub fn new(n: u32) -> Self {\n\
+        let _ = Self::size();\n\
+        Cart { n: 0 }\n\
+    }\n\
+    fn size(&self) -> u32 { self.n }\n\
+}\n\
+fn new() -> u32 { 1 }\n\
+fn check() {\n\
+    let _ = Cart::new(1);\n\
+    let _ = Vec::new();\n\
+    let _ = new();\n\
+    let _ = Cart::<u8>::new(1);\n\
+}\n\
+mod inner {\n\
+    pub fn check() -> u32 { 1 }\n\
+    pub struct Bag;\n\
+    impl Bag {\n\
+        pub fn make() -> Self { Bag }\n\
+    }\n\
+}\n\
+fn use_inner() {\n\
+    let _ = inner::check();\n\
+    let _ = crate::inner::check();\n\
+    let _ = inner::Bag::make();\n\
+}\n\
+fn aliased() {\n\
+    let _ = Basket::new(1);\n\
+}\n" as &[u8],
+        )],
+    );
+    let mut index = Index::open(&root).unwrap();
+    index.scan().unwrap();
+    let edges = index.graph(None, Direction::Dependencies, 1).unwrap().edges;
+
+    let self_size = at_line(&edges, 4);
+    assert_eq!(self_size.to.as_str(), "Cart.size");
+    assert_eq!(self_size.status, "Inferred");
+    assert_eq!(self_size.qualifier.as_deref(), Some("Self"));
+    assert_eq!(self_size.evidence, Evidence::Inferred);
+
+    let cart_new = at_line(&edges, 11);
+    assert_eq!(cart_new.to.as_str(), "Cart.new");
+    assert_eq!(cart_new.status, "Inferred");
+    assert!(cart_new.note.contains("path `Cart` matches the owner"));
+
+    let vec_new = at_line(&edges, 12);
+    assert_eq!(vec_new.status, "Unresolved");
+    assert!(vec_new.to_id.is_none());
+    assert_eq!(vec_new.qualifier.as_deref(), Some("Vec"));
+    assert!(vec_new.note.contains("does not name the owner"));
+    assert_eq!(vec_new.evidence, Evidence::Syntax);
+
+    let bare_new = at_line(&edges, 13);
+    assert_eq!(bare_new.to.as_str(), "new");
+    assert_eq!(bare_new.status, "Inferred");
+    assert!(bare_new.qualifier.is_none());
+
+    let turbofish = at_line(&edges, 14);
+    assert_eq!(turbofish.to.as_str(), "Cart.new");
+    assert_eq!(turbofish.status, "Inferred");
+    assert_eq!(turbofish.qualifier.as_deref(), Some("Cart::<u8>"));
+
+    let inner = at_line(&edges, 24);
+    assert_eq!(inner.to.as_str(), "inner.check");
+    assert_eq!(inner.status, "Inferred");
+
+    let crate_path = at_line(&edges, 25);
+    assert_eq!(crate_path.status, "Unresolved");
+    assert!(crate_path.note.contains("crate::inner"));
+
+    let bag = at_line(&edges, 26);
+    assert_eq!(bag.to.as_str(), "inner.Bag.make");
+    assert_eq!(bag.status, "Inferred");
+
+    let alias = at_line(&edges, 29);
+    assert_eq!(alias.status, "Unresolved");
+    assert_eq!(alias.qualifier.as_deref(), Some("Basket"));
+}
+
+#[test]
+fn duplicate_rust_owners_stay_ambiguous() {
+    let root = project(
+        "rust-ambiguous-path",
+        &[
+            (
+                "a.rs",
+                b"struct Cart;\nimpl Cart { fn new() {} }\nfn local() { Cart::new(); }\n"
+                    as &[u8],
+            ),
+            (
+                "b.rs",
+                b"struct Cart;\nimpl Cart { fn new() {} }\nfn other() { Cart::new(); }\n",
+            ),
+            ("c.rs", b"fn far() { Cart::new(); }\n"),
+            (
+                "d.rs",
+                b"struct Item;\nimpl Item { fn make() {} }\nimpl Item { fn make() {} }\n\
+                  fn here() { Item::make(); }\n",
+            ),
+        ],
+    );
+    let mut index = Index::open(&root).unwrap();
+    index.scan().unwrap();
+    let local = index
+        .graph(Some("local"), Direction::Dependencies, 1)
+        .unwrap()
+        .edges;
+    assert_eq!(local[0].status, "Inferred");
+    assert_eq!(local[0].to, "Cart.new");
+    assert!(local[0].note.contains("same file"));
+
+    let far = index
+        .graph(Some("far"), Direction::Dependencies, 1)
+        .unwrap()
+        .edges;
+    assert_eq!(far[0].status, "Unresolved");
+    assert!(far[0]
+        .note
+        .contains("ambiguous: 2 candidates in the project"));
+
+    let here = index
+        .graph(Some("here"), Direction::Dependencies, 1)
+        .unwrap()
+        .edges;
+    assert_eq!(here[0].status, "Unresolved");
+    assert!(here[0]
+        .note
+        .contains("ambiguous: 2 candidates in the same file"));
+}
+
+#[test]
+fn freshness_reports_adds_edits_and_deletes() {
+    let root = project(
+        "freshness",
+        &[
+            ("a.ts", b"function a() {}\n" as &[u8]),
+            ("b.ts", b"function b() {}\n"),
+        ],
+    );
+    let mut index = Index::open(&root).unwrap();
+    let before = index.freshness().unwrap();
+    assert!(before.stale);
+    assert_eq!(before.indexed_files, 0);
+    assert_eq!(before.added, ["a.ts", "b.ts"]);
+
+    index.scan().unwrap();
+    let fresh = index.freshness().unwrap();
+    assert!(!fresh.stale);
+    assert_eq!(fresh.indexed_files, 2);
+
+    fs::write(root.join("a.ts"), "function a() { return 1; }\n").unwrap();
+    fs::remove_file(root.join("b.ts")).unwrap();
+    fs::write(root.join("c.ts"), "function c() {}\n").unwrap();
+    let stale = index.freshness().unwrap();
+    assert!(stale.stale);
+    assert_eq!(stale.changed, ["a.ts"]);
+    assert_eq!(stale.removed, ["b.ts"]);
+    assert_eq!(stale.added, ["c.ts"]);
+
+    index.scan().unwrap();
+    let fresh = index.freshness().unwrap();
+    assert!(!fresh.stale);
+    assert!(fresh.added.is_empty());
+    assert!(fresh.changed.is_empty());
+    assert!(fresh.removed.is_empty());
+}
+
+#[test]
+fn corrupt_index_file_is_rebuilt() {
+    let root = project("corrupt", &[("a.ts", b"function a() {}\n" as &[u8])]);
+    Index::open(&root).unwrap().scan().unwrap();
+    fs::write(root.join(".tracemark/index.db"), b"this is not sqlite").unwrap();
+
+    let source = fs::read(root.join("a.ts")).unwrap();
+    let mut index = Index::open(&root).unwrap();
+    let fresh = index.freshness().unwrap();
+    assert!(!fresh.scanned);
+    assert!(index.find("a").unwrap().is_empty());
+    let summary = index.scan().unwrap();
+    assert_eq!(summary.reparsed, 1);
+    assert_eq!(index.find("a").unwrap().len(), 1);
+    let fresh = index.freshness().unwrap();
+    assert!(fresh.scanned);
+    assert!(!fresh.stale);
+    assert_eq!(fs::read(root.join("a.ts")).unwrap(), source);
+}
+
+#[test]
+fn an_unscanned_index_is_not_a_finished_empty_project() {
+    let with_files = project(
+        "unscanned-files",
+        &[("a.ts", b"function a() {}\n" as &[u8])],
+    );
+    let opened = Index::open(&with_files).unwrap();
+    let fresh = opened.freshness().unwrap();
+    assert!(!fresh.scanned);
+    assert!(fresh.stale);
+    assert_eq!(fresh.indexed_files, 0);
+    assert_eq!(fresh.added, ["a.ts"]);
+
+    let empty = project("unscanned-empty", &[("README.md", b"notes\n" as &[u8])]);
+    let opened = Index::open(&empty).unwrap();
+    let fresh = opened.freshness().unwrap();
+    assert!(!fresh.scanned);
+    assert!(
+        !fresh.stale,
+        "no supported files, so nothing is added or removed"
+    );
+    assert_eq!(fresh.indexed_files, 0);
+    drop(opened);
+
+    let mut scanned = Index::open(&empty).unwrap();
+    scanned.scan().unwrap();
+    let fresh = scanned.freshness().unwrap();
+    assert!(fresh.scanned);
+    assert!(!fresh.stale);
+    assert_eq!(fresh.indexed_files, 0);
+
+    // Schema rebuild drops the scan marker along with the tables.
+    drop(scanned);
+    let db = rusqlite::Connection::open(empty.join(".tracemark/index.db")).unwrap();
+    db.execute_batch("PRAGMA user_version = 4;").unwrap();
+    drop(db);
+    let rebuilt = Index::open(&empty).unwrap();
+    assert!(!rebuilt.freshness().unwrap().scanned);
+}
+
+#[test]
+fn a_locked_database_is_not_replaced() {
+    let root = project("locked", &[("a.ts", b"function a() {}\n" as &[u8])]);
+    Index::open(&root).unwrap().scan().unwrap();
+    let db_path = root.join(".tracemark/index.db");
+    let holder = rusqlite::Connection::open(&db_path).unwrap();
+    holder.busy_timeout(Duration::from_secs(0)).unwrap();
+    holder.execute_batch("BEGIN EXCLUSIVE").unwrap();
+    let before: i64 = holder
+        .query_row("SELECT COUNT(*) FROM symbols", [], |row| row.get(0))
+        .unwrap();
+    assert!(before >= 1);
+
+    let message = match Index::open(&root) {
+        Err(error) => error.to_string(),
+        Ok(_) => panic!("a locked index must not open as a new database"),
+    };
+    assert!(
+        message.contains("locked") || message.contains("busy"),
+        "{message}"
+    );
+    let after: i64 = holder
+        .query_row("SELECT COUNT(*) FROM symbols", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(before, after);
+    assert!(root.join("a.ts").is_file());
+    holder.execute_batch("COMMIT").unwrap();
+    drop(holder);
+
+    let index = Index::open(&root).unwrap();
+    assert_eq!(index.find("a").unwrap().len(), 1);
+    assert!(index.freshness().unwrap().scanned);
+}
+
+#[test]
+fn recovery_in_progress_does_not_replace_the_database() {
+    let root = project("recovering", &[("a.ts", b"function a() {}\n" as &[u8])]);
+    Index::open(&root).unwrap().scan().unwrap();
+    let db_path = root.join(".tracemark/index.db");
+    fs::write(&db_path, b"this is not sqlite").unwrap();
+    let lock_path = root.join(".tracemark/index.db.recovering");
+    let mut lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(&lock_path)
+        .unwrap();
+    use std::io::Write;
+    lock.write_all(b"held-by-test").unwrap();
+    // Older than the previous 30 second takeover. The process still holds it.
+    lock.set_modified(std::time::SystemTime::now() - Duration::from_secs(120))
+        .unwrap();
+    lock.try_lock().unwrap();
+
+    let message = match Index::open(&root) {
+        Err(error) => error.to_string(),
+        Ok(_) => panic!("a held recovery lock must stop the open"),
+    };
+    assert!(message.contains("already in progress"), "{message}");
+    assert_eq!(fs::read(&db_path).unwrap(), b"this is not sqlite");
+    // Windows locks are mandatory, so a second handle cannot read the lock
+    // file while this one holds it. Read through the owning handle instead.
+    use std::io::{Read, Seek, SeekFrom};
+    lock.seek(SeekFrom::Start(0)).unwrap();
+    let mut held = Vec::new();
+    lock.read_to_end(&mut held).unwrap();
+    assert_eq!(held, b"held-by-test");
+    assert_eq!(
+        fs::symlink_metadata(&lock_path).unwrap().len(),
+        u64::try_from(held.len()).unwrap()
+    );
+    assert_eq!(fs::read(root.join("a.ts")).unwrap(), b"function a() {}\n");
+
+    drop(lock);
+    let mut index = Index::open(&root).unwrap();
+    assert!(!index.freshness().unwrap().scanned);
+    index.scan().unwrap();
+    assert_eq!(index.find("a").unwrap().len(), 1);
+}
+
+#[test]
+fn an_abandoned_recovery_lock_does_not_block_recovery() {
+    let root = project(
+        "recover-abandoned",
+        &[("a.ts", b"function a() {}\n" as &[u8])],
+    );
+    Index::open(&root).unwrap().scan().unwrap();
+    let db_path = root.join(".tracemark/index.db");
+    fs::write(&db_path, b"this is not sqlite").unwrap();
+    let lock_path = root.join(".tracemark/index.db.recovering");
+    // A crash leaves the file behind. Nothing holds the operating-system lock,
+    // so recovery continues without waiting for the file to age.
+    fs::write(&lock_path, b"abandoned").unwrap();
+
+    let mut index = Index::open(&root).unwrap();
+    assert!(!index.freshness().unwrap().scanned);
+    index.scan().unwrap();
+    assert_eq!(index.find("a").unwrap().len(), 1);
+    assert!(!lock_path.exists());
+}
+
+#[test]
+fn two_processes_recovering_a_corrupt_file_leave_a_usable_database() {
+    let root = project(
+        "recover-race",
+        &[("a.ts", b"function kept() {}\n" as &[u8])],
+    );
+    Index::open(&root).unwrap().scan().unwrap();
+    let source = fs::read(root.join("a.ts")).unwrap();
+    // Repeated so a timing hole has more than one chance to show up.
+    for _ in 0..8 {
+        fs::write(root.join(".tracemark/index.db"), b"this is not sqlite").unwrap();
+
+        let first = thread::spawn({
+            let root = root.clone();
+            move || Index::open(&root).map(|_| ())
+        });
+        let second = thread::spawn({
+            let root = root.clone();
+            move || Index::open(&root).map(|_| ())
+        });
+        let first = first.join().unwrap();
+        let second = second.join().unwrap();
+        // Both opens can fail. Windows can refuse the delete while the other
+        // process still has the file open. Linux can report a disk I/O error
+        // for the same race. The damaged file must stay recoverable: the
+        // message must not say it was replaced and then left unusable, and
+        // the open below must rebuild it.
+        for result in [&first, &second] {
+            if let Err(error) = result {
+                let message = error.to_string();
+                assert!(
+                    !message.contains("was replaced but"),
+                    "recovery removed the database and could not reopen it: {message}"
+                );
+            }
+        }
+
+        let mut index = Index::open(&root).unwrap();
+        index.scan().unwrap();
+        assert_eq!(index.find("kept").unwrap().len(), 1);
+        assert_eq!(fs::read(root.join("a.ts")).unwrap(), source);
+        assert!(!root.join(".tracemark/index.db.recovering").exists());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn index_symlinks_are_not_followed_or_deleted() {
+    let root = project("symlink-index", &[("a.ts", b"function a() {}\n" as &[u8])]);
+    let outside = project("symlink-outside", &[]);
+    let secret = outside.join("secret.ts");
+    fs::write(&secret, b"function secret() {}\n").unwrap();
+
+    fs::create_dir_all(root.join(".tracemark")).unwrap();
+    std::os::unix::fs::symlink(&secret, root.join(".tracemark/index.db")).unwrap();
+    let message = match Index::open(&root) {
+        Err(error) => error.to_string(),
+        Ok(_) => panic!("a symlinked index must not be opened"),
+    };
+    assert!(message.contains("symbolic link"), "{message}");
+    assert_eq!(fs::read(&secret).unwrap(), b"function secret() {}\n");
+    assert!(root
+        .join(".tracemark/index.db")
+        .symlink_metadata()
+        .unwrap()
+        .file_type()
+        .is_symlink());
+
+    let linked_root = project("symlink-dir", &[("a.ts", b"function a() {}\n" as &[u8])]);
+    std::os::unix::fs::symlink(&outside, linked_root.join(".tracemark")).unwrap();
+    let message = match Index::open(&linked_root) {
+        Err(error) => error.to_string(),
+        Ok(_) => panic!("a symlinked index directory must not be opened"),
+    };
+    assert!(message.contains("symbolic link"), "{message}");
+    assert!(!outside.join("index.db").exists());
+    assert_eq!(fs::read(&secret).unwrap(), b"function secret() {}\n");
+}
+
+#[test]
+fn index_gitignore_is_a_regular_file() {
+    let root = project(
+        "gitignore-created",
+        &[("a.ts", b"function a() {}\n" as &[u8])],
+    );
+    Index::open(&root).unwrap();
+    let ignore = root.join(".tracemark/.gitignore");
+    let meta = fs::symlink_metadata(&ignore).unwrap();
+    assert!(meta.is_file());
+    assert!(!meta.file_type().is_symlink());
+    assert_eq!(fs::read(&ignore).unwrap(), b"*\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn dangling_index_gitignore_is_not_created_outside_the_project() {
+    let root = project(
+        "gitignore-dangling",
+        &[("a.ts", b"function a() {}\n" as &[u8])],
+    );
+    let outside = project("gitignore-dangling-out", &[]);
+    let target = outside.join("escaped.txt");
+    fs::create_dir_all(root.join(".tracemark")).unwrap();
+    std::os::unix::fs::symlink(&target, root.join(".tracemark/.gitignore")).unwrap();
+
+    let message = open_refusal(&root);
+    assert!(message.contains("symbolic link"), "{message}");
+    assert!(!target.exists());
+    assert!(root
+        .join(".tracemark/.gitignore")
+        .symlink_metadata()
+        .unwrap()
+        .file_type()
+        .is_symlink());
+
+    fs::write(&target, b"secret").unwrap();
+    let message = open_refusal(&root);
+    assert!(message.contains("symbolic link"), "{message}");
+    assert_eq!(fs::read(&target).unwrap(), b"secret");
+}
+
+#[cfg(unix)]
+#[test]
+fn index_sidecar_symlinks_are_not_followed() {
+    let root = project("sidecar-link", &[("a.ts", b"function a() {}\n" as &[u8])]);
+    let outside = project("sidecar-outside", &[]);
+    let secret = outside.join("secret.txt");
+    fs::write(&secret, b"keep").unwrap();
+    Index::open(&root).unwrap().scan().unwrap();
+    let db = fs::read(root.join(".tracemark/index.db")).unwrap();
+
+    for name in ["index.db-journal", "index.db-wal", "index.db-shm"] {
+        let link = root.join(".tracemark").join(name);
+        let _ = fs::remove_file(&link);
+        std::os::unix::fs::symlink(&secret, &link).unwrap();
+        let message = open_refusal(&root);
+        assert!(message.contains("symbolic link"), "{name}: {message}");
+        assert_eq!(fs::read(&secret).unwrap(), b"keep");
+        assert!(link.symlink_metadata().unwrap().file_type().is_symlink());
+        assert_eq!(fs::read(root.join(".tracemark/index.db")).unwrap(), db);
+        fs::remove_file(&link).unwrap();
+    }
+
+    fs::write(root.join(".tracemark/index.db"), b"this is not sqlite").unwrap();
+    let link = root.join(".tracemark/index.db.recovering");
+    std::os::unix::fs::symlink(&secret, &link).unwrap();
+    let message = open_refusal(&root);
+    assert!(message.contains("symbolic link"), "{message}");
+    assert_eq!(fs::read(&secret).unwrap(), b"keep");
+    assert_eq!(
+        fs::read(root.join(".tracemark/index.db")).unwrap(),
+        b"this is not sqlite"
+    );
+    assert!(link.symlink_metadata().unwrap().file_type().is_symlink());
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unreadable_database_is_not_deleted() {
+    let root = project("unreadable-db", &[("a.ts", b"function a() {}\n" as &[u8])]);
+    Index::open(&root).unwrap().scan().unwrap();
+    let db = root.join(".tracemark/index.db");
+    let bytes = fs::read(&db).unwrap();
+    let mut blocked = fs::metadata(&db).unwrap().permissions();
+    blocked.set_mode(0o000);
+    fs::set_permissions(&db, blocked).unwrap();
+    struct Restore(PathBuf);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            if let Ok(meta) = fs::metadata(&self.0) {
+                let mut perms = meta.permissions();
+                perms.set_mode(0o600);
+                let _ = fs::set_permissions(&self.0, perms);
+            }
+        }
+    }
+    let _restore = Restore(db.clone());
+
+    assert!(
+        fs::File::open(&db).is_err(),
+        "chmod 000 did not block this user, so this test cannot show the defect"
+    );
+    let message = open_refusal(&root);
+    let mut perms = fs::metadata(&db).unwrap().permissions();
+    perms.set_mode(0o600);
+    fs::set_permissions(&db, perms).unwrap();
+    assert_eq!(fs::read(&db).unwrap(), bytes, "{message}");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unreadable_directory_stays_incomplete_after_a_scan() {
+    let root = project("unreadable-dir", &[("a.ts", b"function a() {}\n" as &[u8])]);
+    let hidden = root.join("hidden");
+    fs::create_dir(&hidden).unwrap();
+    fs::write(hidden.join("b.ts"), "function b() {}\n").unwrap();
+    let mut blocked = fs::metadata(&hidden).unwrap().permissions();
+    blocked.set_mode(0o000);
+    fs::set_permissions(&hidden, blocked).unwrap();
+    struct Restore(PathBuf);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            if let Ok(meta) = fs::metadata(&self.0) {
+                let mut perms = meta.permissions();
+                perms.set_mode(0o755);
+                let _ = fs::set_permissions(&self.0, perms);
+            }
+        }
+    }
+    let _restore = Restore(hidden.clone());
+
+    let mut index = Index::open(&root).unwrap();
+    let summary = index.scan().unwrap();
+    assert!(
+        summary.skipped.iter().any(|path| path.contains("hidden")),
+        "{:?}",
+        summary.skipped
+    );
+    let fresh = index.freshness().unwrap();
+    assert!(fresh.scanned);
+    assert!(!fresh.stale);
+    assert!(
+        fresh.unreadable.iter().any(|path| path.contains("hidden")),
+        "{:?}",
+        fresh.unreadable
+    );
+    assert!(index.find("b").unwrap().is_empty());
+    assert_eq!(index.find("a").unwrap().len(), 1);
+}
+
+#[test]
+fn a_query_does_not_see_a_write_that_happens_after_the_freshness_check() {
+    let root = project("race-query", &[("a.ts", b"function alpha() {}\n" as &[u8])]);
+    let mut index = Index::open(&root).unwrap();
+    index.scan().unwrap();
+    assert!(!index.freshness().unwrap().stale);
+    fs::write(root.join("a.ts"), "function beta() {}\n").unwrap();
+    // The check already passed. The query still describes the last scan.
+    assert_eq!(index.find("alpha").unwrap().len(), 1);
+    assert!(index.find("beta").unwrap().is_empty());
+    assert!(index.freshness().unwrap().stale);
+}
+
+#[test]
+fn ignore_file_edits_make_the_next_freshness_check_stale() {
+    let root = project(
+        "ignore-fresh",
+        &[
+            ("a.ts", b"function a() {}\n" as &[u8]),
+            (".gitignore", b"\n" as &[u8]),
+        ],
+    );
+    let mut index = Index::open(&root).unwrap();
+    index.scan().unwrap();
+    assert!(!index.freshness().unwrap().stale);
+    fs::write(root.join(".gitignore"), "a.ts\n").unwrap();
+    let fresh = index.freshness().unwrap();
+    assert!(fresh.stale);
+    assert_eq!(fresh.removed, ["a.ts"]);
+}
+
+#[test]
+fn rust_self_matches_only_a_method_owner() {
+    let root = project(
+        "rust-self",
+        &[
+            (
+                "module.rs",
+                b"mod Cart {\n    fn go() { Self::size(); }\n}\n" as &[u8],
+            ),
+            (
+                "type_a.rs",
+                b"struct Cart;\nimpl Cart {\n    fn size(&self) -> u32 { Self::size() }\n}\n",
+            ),
+            (
+                "type_b.rs",
+                b"struct Cart;\nimpl Cart {\n    fn size(&self) -> u32 { Self::size() }\n}\n",
+            ),
+            (
+                "trait_impl.rs",
+                b"trait Price { fn price(&self) -> u32; }\n\
+                  struct Item;\n\
+                  impl Price for Item {\n    fn price(&self) -> u32 { Self::extra() }\n}\n\
+                  impl Item {\n    fn extra(&self) -> u32 { 1 }\n}\n",
+            ),
+            (
+                "generic.rs",
+                b"struct Bag<T>(T);\n\
+                  impl<T> Bag<T> {\n    fn size(&self) -> u32 { Self::extra() }\n    fn extra(&self) -> u32 { 1 }\n}\n\
+                  fn use_bag() { let _ = Bag::<u8>::extra(); }\n",
+            ),
+            (
+                "alias.rs",
+                b"struct Cart;\nimpl Cart { fn make() {} }\ntype Bag = Cart;\n\
+                  mod shop { pub struct Cart; impl Cart { pub fn new() {} } }\n\
+                  use shop::Cart as Basket;\n\
+                  fn aliased() { Basket::new(); shop::Cart::new(); Bag::make(); }\n",
+            ),
+            (
+                "nested.rs",
+                b"struct Cart;\nimpl Cart {\n    fn size(&self) -> u32 {\n        fn helper() { Self::size(); }\n        helper()\n    }\n}\n",
+            ),
+            (
+                "broken.rs",
+                b"struct Cart;\nimpl Cart { fn new() {} }\nfn new() {}\n\
+                  fn ok() { Cart::new(); Vec::new(); }\nfn broken( {\n",
+            ),
+        ],
+    );
+    let mut index = Index::open(&root).unwrap();
+    index.scan().unwrap();
+
+    let go = index
+        .graph(Some("go"), Direction::Dependencies, 1)
+        .unwrap()
+        .edges;
+    assert_eq!(go.len(), 1, "{go:?}");
+    assert_eq!(go[0].status, "Unresolved");
+    assert!(
+        go[0].note.contains("not inside a method"),
+        "{:?}",
+        go[0].note
+    );
+    assert!(go[0].to_id.is_none());
+
+    for file in ["type_a.rs", "type_b.rs"] {
+        let edge = index
+            .graph(None, Direction::Dependencies, 1)
+            .unwrap()
+            .edges
+            .into_iter()
+            .find(|edge| edge.path == file && edge.qualifier.as_deref() == Some("Self"))
+            .unwrap_or_else(|| panic!("no Self call in {file}"));
+        assert_eq!(edge.status, "Inferred", "{file} {edge:?}");
+        assert_eq!(edge.to, "Cart.size");
+        assert!(edge.note.contains("same file"), "{file} {edge:?}");
+    }
+
+    let price = index
+        .graph(Some("price"), Direction::Dependencies, 1)
+        .unwrap()
+        .edges;
+    assert_eq!(price[0].to, "Item.extra", "{price:?}");
+    assert_eq!(price[0].status, "Inferred");
+
+    let size = index
+        .graph(Some("Bag.size"), Direction::Dependencies, 1)
+        .unwrap()
+        .edges;
+    assert_eq!(size[0].to, "Bag.extra");
+    assert_eq!(size[0].status, "Inferred");
+    let turbofish = index
+        .graph(Some("use_bag"), Direction::Dependencies, 1)
+        .unwrap()
+        .edges;
+    assert_eq!(turbofish[0].to, "Bag.extra");
+    assert_eq!(turbofish[0].qualifier.as_deref(), Some("Bag::<u8>"));
+
+    let aliased = index
+        .graph(Some("aliased"), Direction::Dependencies, 1)
+        .unwrap()
+        .edges;
+    let with_qualifier = |qualifier: &str| {
+        aliased
+            .iter()
+            .find(|edge| edge.qualifier.as_deref() == Some(qualifier))
+            .unwrap_or_else(|| panic!("no call `{qualifier}`: {aliased:?}"))
+    };
+    let basket = with_qualifier("Basket");
+    assert_eq!(basket.status, "Unresolved");
+    assert!(basket.to_id.is_none());
+    let bag = with_qualifier("Bag");
+    assert_eq!(bag.status, "Unresolved");
+    assert!(
+        bag.note.contains("does not name the owner"),
+        "{:?}",
+        bag.note
+    );
+    let shop = with_qualifier("shop::Cart");
+    assert_eq!(shop.status, "Inferred");
+    assert_eq!(shop.to, "shop.Cart.new");
+
+    let helper = index
+        .graph(Some("helper"), Direction::Dependencies, 1)
+        .unwrap()
+        .edges;
+    assert_eq!(helper[0].status, "Unresolved");
+    assert!(helper[0].note.contains("not inside a method"));
+
+    let broken = index
+        .graph(Some("ok"), Direction::Dependencies, 1)
+        .unwrap()
+        .edges;
+    assert_eq!(broken[0].to, "Cart.new");
+    assert_eq!(broken[0].status, "Inferred");
+    assert_eq!(broken[1].status, "Unresolved");
+    assert_eq!(broken[1].qualifier.as_deref(), Some("Vec"));
+    let broken_file = index
+        .report()
+        .unwrap()
+        .files
+        .into_iter()
+        .find(|file| file.path == "broken.rs")
+        .unwrap();
+    assert_eq!(broken_file.parse_status, "ParsedWithErrors");
 }

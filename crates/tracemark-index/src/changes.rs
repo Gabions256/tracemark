@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
+use rusqlite::OptionalExtension;
 use serde::Serialize;
 use tracemark_domain::{Evidence, FileAnalysis, SourceRange, Symbol, SymbolKind};
 
@@ -85,6 +86,7 @@ const LIMITATIONS: &[&str] = &[
     "A symbol renamed inside a file shows as one removed and one added.",
     "A body change in a method also shows as a body change of its class.",
     "Rust calls inside macros are not seen. Rust and Python imports are not resolved.",
+    "Rust `Self::f()` counts only when the caller is a method. A module function's `Self` is not a caller of a type with the module's name.",
 ];
 
 impl Index {
@@ -270,10 +272,45 @@ impl Index {
         };
         let filter =
             format!("c.callee = ?1 AND c.form IN ({forms}) AND f.language IN ({languages})");
-        let mut edges = self.edges(&filter, Some(&symbol.name), 1)?;
+        let edges = self.edges(&filter, Some(&symbol.name), 1)?;
+        // A path call is a caller only when its path is this symbol's owner.
+        // `Vec::new()` is not a remaining caller of a removed `fn new`.
+        // `Self::size()` inside a module is not a caller of a method `size`.
+        let mut kept = Vec::new();
+        for edge in edges {
+            let keep = match edge.qualifier.as_deref() {
+                Some(qualifier) => {
+                    let caller_kind = match edge.from_id.as_deref() {
+                        Some(id) => self.caller_kind(id)?,
+                        None => None,
+                    };
+                    let caller = (edge.from != "<file scope>").then_some(edge.from.as_str());
+                    super::qualifier_matches(
+                        qualifier,
+                        &symbol.qualified_name,
+                        caller,
+                        caller_kind.as_deref(),
+                    )
+                }
+                None => true,
+            };
+            if keep {
+                kept.push(edge);
+            }
+        }
+        let mut edges = kept;
         let truncated = edges.len() > MAX_EDGES;
         edges.truncate(MAX_EDGES);
         Ok((edges, truncated))
+    }
+
+    fn caller_kind(&self, id: &str) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row("SELECT kind FROM symbols WHERE id = ?1", [id], |row| {
+                row.get(0)
+            })
+            .optional()?)
     }
 }
 

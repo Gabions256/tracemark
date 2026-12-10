@@ -16,12 +16,18 @@ use tracemark_index::{Direction, Edge, Index, Review, Severity};
     about = "Local, evidence-first code intelligence"
 )]
 struct Cli {
-    /// Project root. Query commands read the index a scan left there.
+    /// Project root. `symbols`, `graph`, `explain` and `report` read the last
+    /// scan and refuse to answer when files have changed since.
     #[arg(long, global = true, default_value = ".")]
     project: PathBuf,
     /// Print JSON instead of text.
     #[arg(long, global = true)]
     json: bool,
+    /// Answer from the last completed scan even when files have changed.
+    /// Warns that those answers may be outdated. Does nothing when no scan
+    /// has completed, because there is no snapshot to read.
+    #[arg(long, global = true)]
+    allow_stale: bool,
     #[command(subcommand)]
     command: Command,
 }
@@ -211,6 +217,16 @@ fn run(cli: Cli) -> tracemark_index::Result<()> {
         )));
     }
     let mut index = Index::open(&root)?;
+    let reads_saved_index = matches!(
+        cli.command,
+        Command::Symbols { .. }
+            | Command::Graph { .. }
+            | Command::Explain { .. }
+            | Command::Report { .. }
+    );
+    if reads_saved_index {
+        ensure_fresh(&index, cli.allow_stale)?;
+    }
 
     match cli.command {
         Command::Scan { .. } => {
@@ -404,6 +420,56 @@ fn run(cli: Cli) -> tracemark_index::Result<()> {
         }
     }
     Ok(())
+}
+
+fn ensure_fresh(index: &Index, allow_stale: bool) -> tracemark_index::Result<()> {
+    let freshness = index.freshness()?;
+    if !freshness.unreadable.is_empty() {
+        eprintln!(
+            "warning: the index may be incomplete: {} path(s) could not be read.",
+            freshness.unreadable.len()
+        );
+    }
+    // Checked before `stale`. A project with no supported files is not stale,
+    // and an unscanned database of that project would otherwise look finished.
+    if !freshness.scanned {
+        return Err(tracemark_index::Error(
+            "the index has no completed scan. Run `tracemark scan`. --allow-stale does not apply, because there is no snapshot to read.".into(),
+        ));
+    }
+    if !freshness.stale {
+        return Ok(());
+    }
+    let detail = stale_detail(&freshness);
+    if allow_stale {
+        eprintln!(
+            "warning: the index is stale ({detail}). These results describe the last scan, not the current files."
+        );
+        return Ok(());
+    }
+    Err(tracemark_index::Error(format!(
+        "the index is stale ({detail}). These results would describe the last scan, not the current files. Run `tracemark scan`, or pass --allow-stale to read the last scan anyway."
+    )))
+}
+
+fn stale_detail(freshness: &tracemark_index::IndexFreshness) -> String {
+    let mut parts = Vec::new();
+    for (label, paths) in [
+        ("added", freshness.added.as_slice()),
+        ("changed", freshness.changed.as_slice()),
+        ("removed", freshness.removed.as_slice()),
+    ] {
+        if paths.is_empty() {
+            continue;
+        }
+        let shown: Vec<&str> = paths.iter().take(5).map(String::as_str).collect();
+        let mut text = format!("{label}: {}", shown.join(", "));
+        if paths.len() > 5 {
+            text.push_str(&format!(" and {} more", paths.len() - 5));
+        }
+        parts.push(text);
+    }
+    parts.join("; ")
 }
 
 fn main() -> ExitCode {

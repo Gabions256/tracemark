@@ -113,7 +113,9 @@ pub enum CallForm {
     SelfMember,
     /// `new X()` in scripts.
     New,
-    /// `a::f()`: a module function or an associated function.
+    /// `a::f()` in Rust. The path is kept on [`CallSite::qualifier`]. A link
+    /// is allowed only when that path is the indexed owner of the symbol,
+    /// not because some other symbol has the same last name.
     Path,
 }
 
@@ -124,6 +126,10 @@ pub struct CallSite {
     pub caller_id: Option<String>,
     /// Last name segment of the callee.
     pub callee: String,
+    /// For a Rust path call (`a::b::f()`), the path as written (`a::b`).
+    /// `None` for every other form. Not resolved through `use` aliases.
+    #[serde(default)]
+    pub qualifier: Option<String>,
     pub form: CallForm,
     pub range: SourceRange,
 }

@@ -58,7 +58,9 @@ From a checkout, replace `tracemark` with `cargo run -p tracemark-cli --`. Add `
 
 `scan` honours `.gitignore` files and a `.tracemarkignore` file (same syntax) anywhere inside the project. Ignore files above the project root, global git excludes and `.git/info/exclude` are not read, so the same tree indexes the same way on every machine. `.git`, `.tracemark`, `node_modules`, `target`, `dist`, `build`, `__pycache__`, `.venv` and `venv` are always skipped, even if an ignore file re-includes them. A malformed ignore rule is reported as a warning and not applied.
 
-`scan` writes its index to `<project>/.tracemark/index.db`. That folder ignores itself in git. A rescan reparses only files whose content changed. Nothing else in the project is touched.
+`scan` writes its index to `<project>/.tracemark/index.db`. That folder ignores itself in git. A rescan reparses only files whose content changed. Nothing else in the project is touched. A database file SQLite rejects as corrupt, or as not a database, is replaced on the next open and rebuilt by the next scan. A locked database is still an error: the opener waits one second, then stops, and does not delete the file. If another process holds the recovery lock, the second open stops as well and does not replace the database. On Windows the other process can still have the database file open, so the process that holds the lock can also fail to delete it. Both opens then stop and leave the damaged file in place; the next open replaces it. A file that disappears between the check and the delete is treated as already removed. That lock is the operating system's lock on `.tracemark/index.db.recovering`, not the age of the file. A crash leaves the file behind, unlocked, and the next open continues. Delete that file only when you know no process is recovering, then run the command again. A disk or permission error replaces the file only when a full read shows it is not a SQLite database. A missing file, a short read, a permission error or any other unread header is not deleted. `.tracemark`, `.gitignore` inside it, `index.db`, and the journal, wal, shm and recovery-lock names are not followed when they are symbolic links, and a link is not deleted. This is not a guarantee that every race is closed: a link swapped in after the check can still be followed by SQLite, and removing a finished lock is not atomic with the check that the name is still ours.
+
+`symbols`, `graph`, `explain` and `report` read that index. They refuse to answer when no scan has finished, including after the database was replaced or rebuilt, and `--allow-stale` does not override that. If a supported file was added, edited or deleted since a finished scan, they stop and ask you to scan again. `--allow-stale` then prints the saved answers and a warning, even when that scan indexed no files. With `--json`, a refusal prints the error on stderr and no JSON document. A path the walk could not read is a warning (`the index may be incomplete`) and is omitted from the result; it does not by itself make the index stale. `changes`, `review` and `mcp` rescan before they answer. The MCP tools add a second text block starting with `Incomplete:` when some paths could not be read.
 
 A folder or file that cannot be read (for example, no permission) is skipped with a warning, and the summary says the index is incomplete (`skipped` in JSON). An unreadable project root is an error.
 
@@ -178,7 +180,8 @@ All adapters are syntax-only (Tree-sitter). None type-checks or runs code.
 - Every call site and import is reported with its file, line and column. That position is the evidence.
 - A call is `Inferred` when exactly one project function or method has that name (same file first, then the whole project). It is a name match. It was not type-checked or observed.
 - A call is `Unresolved` when no name or several names match. The note says which. Library calls, built-ins and dynamic calls land here.
-- `f()` is matched to functions, `new X()` to classes, and Rust `a::f()` to functions or methods.
+- `f()` is matched to functions and `new X()` to classes.
+- Rust `Type::f()` is linked only when `Type` is the indexed owner of that symbol (the type or module in its qualified name, such as `Cart` for `Cart.new` or `inner::Bag` for `inner.Bag.make`). `Vec::new()` does not link to a project function named `new`. `use` aliases and type aliases are not followed. A longer path such as `crate::inner::f` stays unresolved when the indexed owner is only `inner`. `Self::f()` is linked only from a method, to a symbol with that method's owner. `Self` in a module function, a free function, or a function nested inside a method stays unresolved: a module is not treated as an impl. The note on the call says which of these applied. The link is still `Inferred`: the path text matched, it was not name-resolved by rustc.
 - `this.f()` and `self.f()` are matched to methods. Any other `x.f()` is never linked, because the type of `x` is unknown: `console.log()` must not link to a project method called `log`. The note gives the number of methods with that name.
 - Every symbol, import and call carries an evidence class in JSON (`evidence`) and in the HTML report:
   - `Syntax`: written in the source at that position. All symbols, unresolved imports, unresolved calls.
@@ -194,13 +197,20 @@ All adapters are syntax-only (Tree-sitter). None type-checks or runs code.
 ## Not done yet
 
 - Rust calls written inside macros (`println!("{}", f())`, `assert!(g())`) are not seen at all: macro arguments are not parsed as code.
-- Python `K()` is not linked to class `K`: it stays `Unresolved`. Generic Rust calls `f::<T>()` and computed callees are not recorded.
-- No Rust or Python import resolution. No `require()`, CommonJS exports, re-exports or path aliases.
+- Rust `Self::f()` inside a function nested in a method is not linked, even though the method's `Self` is in scope for the compiler.
+- A freshness check and the query after it are separate. A file saved in that gap is not in the answer. The same is true of an edit that lands while a scan is reading other files, and of an ignore-file edit after the check has passed.
+- Index files under `.tracemark` are refused when they are symbolic links. A link swapped in after that check, and a recovery lock removed by name after its identity check, are races this build does not close. Two processes can both fail to replace one damaged file while the other still has it open; the next open recovers it. Advisory locks can also fail to exclude other machines on some network filesystems. This is not absolute filesystem isolation.
+- Python `K()` is not linked to class `K`: it stays `Unresolved`. A generic call written `f::<T>()` and computed callees are not recorded. `Type::<T>::f()` is recorded.
+- No Rust or Python import resolution. No `require()`, CommonJS exports, re-exports or TypeScript path aliases. An import alias (`import { helper as h }`) does not rename call targets, so `h()` stays unresolved.
+- A resolved import does not choose between two functions of the same name. The import can point at one file while the call stays `Unresolved` because the name is ambiguous.
 - No type references, inheritance, or data flow.
 - No documentation comments.
-- No winget or crates.io package yet ([packaging](packaging/README.md) says why). Binaries are not code-signed, and there is no Linux ARM or Windows ARM build.
-- No AI explanations, MCP server or desktop app.
-- No test coverage: nothing says whether changed code is tested.
+- Symbol ids change when a file is moved or a symbol is renamed. They survive edits inside the file.
+- Winget manifests are in the repository but not submitted. No crates.io package yet ([packaging](packaging/README.md)). Binaries are not code-signed, and there is no Linux ARM or Windows ARM build.
+- No AI explanations. Nothing records runtime behaviour, test results or coverage. `no-test-calls` only notices a direct call by name from a test file.
+- No approved-scope check (change guard) and no configurable architecture rules yet. `review` uses the six fixed rules in the table above.
+
+Where the work stands, and what comes next, is in [docs/engineering/roadmap.md](docs/engineering/roadmap.md).
 
 ## Crates
 
