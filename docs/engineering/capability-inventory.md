@@ -18,7 +18,7 @@ Statuses:
 | Discover source files, honour ignore files, skip `node_modules` and the other fixed directories, do not follow symlinks | Verified | `tracemark-index` discovery | Ignore rules above the project root are not read. |
 | Symbols, signatures, parameters for TypeScript, JavaScript, Rust, Python | Verified | `tracemark-parser` | Syntax only. No type-checker. |
 | Calls and imports with file, line, column and an evidence class | Verified | index `resolve`, report, HTML | Classes produced today: Syntax, StaticAnalysis, Inferred. |
-| Relative TypeScript/JavaScript import to a project file | Verified | `relative_script_candidates` | No `tsconfig` paths, `package.json` exports or `require()`. A relative `export … from` is recorded and resolved with the same candidates. |
+| Relative TypeScript/JavaScript import to a project file | Verified | `relative_script_candidates` | No `tsconfig` paths or `package.json` exports. `require()` is recorded and is not resolved. A relative `export … from` is recorded and resolved with the same candidates. |
 | Call link by a unique name | Verified | `pick` | `Inferred`. Not type-checked. |
 | `x.f()` linked only for `this` / `self` | Verified | `pick` | Other member calls stay unresolved. The note counts methods of that name. |
 | Rust `Type::f()` linked only when the path is the indexed owner | Verified | `pick_path`, schema 5 | `use` aliases, type aliases and `crate::` prefixes stay unresolved. See ADR 0010. |
@@ -46,7 +46,7 @@ Statuses:
 | Capability | Status | Why it waits |
 | --- | --- | --- |
 | Change guard (allowed and protected paths) | Verified | `tracemark guard`, also applied by `review`, the desktop review screen and `tracemark_guard`. Rules come from `.tracemark/policy.toml` at the baseline commit. A working-tree edit is not applied. Protected paths beat allows and exclusions. A discovered baseline is not owner approval, and enforce is not applied to it. A pinned or supplied `--base` can enforce. Enforcement is not a correctness claim, and the check is not a filesystem sandbox. |
-| Architecture guard (import rules) | Verified | `architecture.rs`, the same trusted policy as change guard | Relative JavaScript and TypeScript imports only. Unresolved specifiers, Rust and Python files, and a policy with no rules are not passes. A passing rule is not proof the software is correct or secure. See ADR 0012. |
+| Architecture guard (import rules) | Verified | `architecture.rs`, the same trusted policy as change guard | Relative JavaScript and TypeScript imports only. The index and the working tree are separate evidence. `require()`, unsupported path forms, unresolved specifiers, Rust and Python files, symlinks (including an ancestor directory), an unreadable copy, and a policy with no rules are not passes. A confirmed removal needs both copies. A passing rule is not proof the software is correct or secure. See ADR 0012. |
 | Test recommendations beyond `no-test-calls` | Partial | The info rule is a filename and name heuristic. It is not coverage, and it does not rank tests. |
 | Authorised test execution | Missing | Must not run because an agent asked for analysis. Needs an explicit permission model. |
 | Engineering evidence report (JSON + Markdown, baseline id, stale evidence) | Partial | `report` and `review --json` exist. There is no single versioned document that ties a test run to a commit. |

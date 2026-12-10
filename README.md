@@ -168,15 +168,19 @@ What is checked:
 What is not a pass:
 
 - A specifier that does not resolve, including package names, aliases and `tsconfig` paths. It is `unresolved`. It is not treated as a relationship that satisfied the rule.
+- `require("...")` and `import x = require("...")`. They are `not-checked`. They are not resolved, and they are not a silent pass. `require(expr)` without one string literal is `incomplete`.
+- A specifier that contains a backslash, starts with `/`, or contains `:`. That path form is unsupported. The row is `incomplete`, not `unresolved`.
 - `import(expr)` when the argument is not a string. The check is `incomplete`.
 - Rust and Python files. When a rule's `from` pattern matches one, the file is `not-checked`. It is not compliant.
 - A file outside every rule's `from` pattern. It is not listed.
-- A symlink. It is not followed.
-- A file over 1 MiB, or a file the parser cannot read. The check is `incomplete`.
+- A symlink, including when an ancestor directory is the link. The check does not follow it and does not read the target.
+- A file over 1 MiB, a file that is not UTF-8, or a file the parser cannot read. The check is `incomplete`. An index conflict stage is not read as a clean deletion.
 
 The report status is one of `unconfigured`, `violated`, `unresolved`, `not-checked`, `incomplete` or `compliant`. `compliant` means the files that were checked had no current violation and no unresolved import. It is not proof that every import in the project was checked, and it is not proof the software is correct or secure.
 
-Each row also has a comparison: `introduced`, `existing`, `removed`, `unchanged` or `new`. The key is the importer path (the path before a rename), the specifier and the import kind. The same specifier on a new line is the same edge. A resolved path that newly matches a rule is `introduced` even when the specifier text did not change. A pre-existing violation is listed and is not attributed to an unrelated edit. Only an introduced violation can make `enforce` exit 3, and only when the baseline was pinned or supplied. A removed violation means the baseline edge is gone. It is not proof the code is now correct.
+The index and the working tree are read separately. When a row comes from only one of them, the message names that copy. JSON also has `source`: `both`, `index` or `working-tree`. A staged violation is still reported when the working tree is clean. A working-tree violation is still reported when the index is clean.
+
+Each row also has a comparison: `introduced`, `existing`, `removed`, `uncertain`, `unchanged` or `new`. The key is the importer path (the path before a rename), the specifier and the import kind. The same specifier on a new line is the same edge. A resolved path that newly matches a rule is `introduced` even when the specifier text did not change. A pre-existing violation is listed and is not attributed to an unrelated edit. Only an introduced violation can make `enforce` exit 3, and only when the baseline was pinned or supplied. `removed` means both copies were read, or confirmed absent, and the baseline edge is gone from both. It is not proof the code is now correct. `uncertain` means a copy could not be read, so the removal is not confirmed. That row is `incomplete`, and it is not a pass. `uncertain` does not block.
 
 `tracemark review`, its Markdown and JSON, the desktop review screen and `tracemark_guard` show this same report. An introduced violation is also a review finding, at the rule's severity. An existing violation is a review finding at info, so the recommendation does not treat it as a new defect. The architecture report still keeps the rule's severity.
 
@@ -267,12 +271,12 @@ All adapters are syntax-only (Tree-sitter). None type-checks or runs code.
 
 - Rust calls written inside macros (`println!("{}", f())`, `assert!(g())`) are not seen at all: macro arguments are not parsed as code.
 - JSX such as `<Card />` is not read as a call. A React component used only in JSX shows no callers, which does not mean it is unused.
-- Without architecture rules, `review` does not check imports. With rules, only relative JavaScript and TypeScript imports whose importer matches a rule are checked. A deleted target becomes unresolved. It is not described as a satisfied rule.
+- Without architecture rules, `review` does not check imports. With rules, only relative JavaScript and TypeScript imports whose importer matches a rule are checked. A target that is gone from both the index and the working tree becomes unresolved. It is not described as a satisfied rule. `require()` is not resolved.
 - Rust `Self::f()` inside a function nested in a method is not linked, even though the method's `Self` is in scope for the compiler.
 - A freshness check and the query after it are separate. A file saved in that gap is not in the answer. The same is true of an edit that lands while a scan is reading other files, and of an ignore-file edit after the check has passed.
 - Index files under `.tracemark` are refused when they are symbolic links. A link swapped in after that check, and a recovery lock removed by name after its identity check, are races this build does not close. Two processes can both fail to replace one damaged file while the other still has it open; the next open recovers it. Advisory locks can also fail to exclude other machines on some network filesystems. This is not absolute filesystem isolation.
 - Python `K()` is not linked to class `K`: it stays `Unresolved`. A generic call written `f::<T>()` and computed callees are not recorded. `Type::<T>::f()` is recorded.
-- No Rust or Python import resolution. No `require()`, CommonJS `exports`, `tsconfig` paths or package exports. A relative `export { name } from` is recorded and resolved with the same path rule as `import`. An import alias (`import { helper as h }`) does not rename call targets, so `h()` stays unresolved.
+- No Rust or Python import resolution. `require()` is recorded and architecture guard reports it as not checked. It is not resolved to a file. CommonJS `exports`, `tsconfig` paths and package exports are not resolved. A relative `export { name } from` is recorded and resolved with the same path rule as `import`. An import alias (`import { helper as h }`) does not rename call targets, so `h()` stays unresolved.
 - A resolved import does not choose between two functions of the same name. The import can point at one file while the call stays `Unresolved` because the name is ambiguous.
 - No type references, inheritance, or data flow.
 - No documentation comments.

@@ -422,6 +422,7 @@ fn architecture_findings(report: &ArchitectureReport) -> Vec<Finding> {
             ("removed", _) => ("architecture-removed", Severity::Info),
             ("unresolved", _) if row.in_change => ("architecture-unresolved", Severity::Info),
             ("not-checked", _) => ("architecture-not-checked", Severity::Info),
+            ("incomplete", "uncertain") => ("architecture-incomplete", Severity::Info),
             ("incomplete", _) if row.in_change => ("architecture-incomplete", Severity::Info),
             _ => continue,
         };

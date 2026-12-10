@@ -114,6 +114,10 @@ pub enum ImportKind {
     Dynamic,
     /// `import(expr)` when the argument is not a string literal.
     DynamicUnknown,
+    /// `require("...")` or `import x = require("...")`. Not a resolved module.
+    Require,
+    /// `require(expr)` when the argument is not one string literal.
+    RequireUnknown,
 }
 
 impl ImportKind {
@@ -125,6 +129,8 @@ impl ImportKind {
             Self::Reexport => "reexport",
             Self::Dynamic => "dynamic",
             Self::DynamicUnknown => "dynamic-unknown",
+            Self::Require => "require",
+            Self::RequireUnknown => "require-unknown",
         }
     }
 }

@@ -13,7 +13,7 @@ use serde::Serialize;
 use tracemark_domain::{Evidence, ImportKind};
 use tracemark_parser::adapter_for;
 
-use crate::changes::{git_blob, list_index_files, list_tree, GitPath, TreeEntry};
+use crate::changes::{git_blob, index_blob, list_index_entries, list_tree, GitPath, TreeEntry};
 use crate::policy::{ArchRule, Policy};
 use crate::{relative_script_candidates, Error, Result};
 
@@ -22,6 +22,8 @@ pub(crate) struct PathChange {
     pub status: &'static str,
     pub path: String,
     pub old_path: Option<String>,
+    /// True when this path is part of the staged diff against the baseline.
+    pub staged: bool,
 }
 
 /// One rule as it was read from the trusted policy.
@@ -44,9 +46,10 @@ pub struct ArchitectureRelationship {
     /// `violated`, `removed`, `unresolved`, `not-checked`, `incomplete`,
     /// `exception` or `compliant`.
     pub status: String,
-    /// `introduced`, `existing`, `removed`, `unchanged` or `new`.
+    /// `introduced`, `existing`, `removed`, `uncertain`, `unchanged` or `new`.
     /// `introduced` with status `unresolved` is a new unresolved import,
-    /// not a new violation.
+    /// not a new violation. `uncertain` means a baseline violation could not
+    /// be confirmed gone, because a copy could not be read. That is not a pass.
     pub comparison: String,
     pub path: String,
     pub line: u32,
@@ -65,6 +68,9 @@ pub struct ArchitectureRelationship {
     pub message: String,
     /// True when this path, or the path it was renamed from, is in the diff.
     pub in_change: bool,
+    /// `both` when the index and the working tree have the same bytes.
+    /// `index` is the staged blob. `working-tree` is the file on disk.
+    pub source: String,
 }
 
 /// Result of architecture guard. `configured` is false when the trusted
@@ -121,10 +127,14 @@ const CHECKED: &[&str] = &[
     "Architecture rules come from the trusted baseline policy. A working-tree edit cannot remove a restriction or add an exception.",
     "Only relative JavaScript and TypeScript imports are resolved, using the same file-path candidates as the index. This is not the TypeScript compiler, tsconfig paths or package exports.",
     "An unresolved specifier is not a verified architectural relationship and is not a pass. Package names and aliases stay unresolved.",
+    "CommonJS require() is not evaluated. A backslash or absolute specifier is an unsupported path, not a resolved miss. Either one is not a pass.",
+    "The index and the working tree are read separately. A staged violation is reported even when the working tree is clean, and a working-tree violation is reported even when the index is clean.",
+    "A removal is confirmed only when the index and the working tree were both read, or confirmed absent, and the edge is gone from both. A copy that could not be read makes the removal uncertain. That is not a pass.",
+    "A symbolic link is not followed, including when an ancestor directory is a link. The check does not read the target.",
     "Rust and Python imports are not resolved. A file in those languages is not checked when a rule's source pattern matches it, and it is not counted as compliant.",
     "Type-only imports and re-exports are still dependencies. `import(expr)` without a string literal is incomplete.",
     "The comparison key is the importer path (the pre-rename path, when the file was renamed), the specifier and the import kind. The same specifier on a new line is the same edge. A resolved path that newly matches a rule is a newly introduced violation.",
-    "A pre-existing violation is listed and is not attributed to an unrelated edit. Only a newly introduced violation can block, and only when enforcement is applied. A removed violation is the baseline edge that is no longer present.",
+    "A pre-existing violation is listed and is not attributed to an unrelated edit. Only a newly introduced violation can block, and only when enforcement is applied. A confirmed removal means both copies lack the baseline edge. It is not proof the software is correct.",
     "Files outside every rule's source pattern are not listed. A path match is case-sensitive and uses `/`. `src/ui/**` does not match `src/ui-kit`.",
     "No violation is not proof every import was checked. A passing rule is not proof the software is correct or secure.",
 ];
@@ -173,6 +183,10 @@ fn unconfigured(message: &str) -> ArchitectureReport {
 struct Fact {
     key_path: String,
     display_path: String,
+    /// `baseline`, `index`, `working-tree` or `both`.
+    source: &'static str,
+    /// True when this path is in the staged diff. Only the index copy uses it.
+    staged: bool,
     specifier: String,
     kind: String,
     rule_id: String,
@@ -206,20 +220,21 @@ fn check(
     changes: &[PathChange],
 ) -> Result<ArchitectureReport> {
     let tree = list_tree(root, commit)?;
-    let index = list_index_files(root)?;
+    let (index, conflict_paths) = list_index_entries(root)?;
+    let index_conflict = !conflict_paths.is_empty();
     let mut renamed: HashMap<String, String> = HashMap::new();
-    let mut deleted = HashSet::new();
     let mut changed = HashSet::new();
+    let mut staged = HashSet::new();
     for change in changes {
         changed.insert(change.path.clone());
+        if change.staged {
+            staged.insert(change.path.clone());
+        }
         if let Some(old) = &change.old_path {
             changed.insert(old.clone());
             if change.status == "renamed" {
                 renamed.insert(change.path.clone(), old.clone());
             }
-        }
-        if change.status == "deleted" {
-            deleted.insert(change.path.clone());
         }
     }
 
@@ -233,85 +248,112 @@ fn check(
             }
         }
     }
-    let mut current_paths = BTreeSet::new();
-    for path in index {
-        if path.utf8 && safe_path(&path.text) && !deleted.contains(&path.text) {
-            current_paths.insert(path.text);
+    let mut non_utf8 = false;
+    let mut index_exists = HashSet::new();
+    let mut index_link = HashSet::new();
+    let mut index_paths = BTreeSet::new();
+    for entry in &index {
+        if !entry.path.utf8 {
+            non_utf8 = true;
+            continue;
         }
+        if !safe_path(&entry.path.text) {
+            continue;
+        }
+        index_paths.insert(entry.path.text.clone());
+        // A symlink is present for resolution, and is never opened.
+        index_exists.insert(entry.path.text.clone());
+        if entry.symlink {
+            index_link.insert(entry.path.text.clone());
+        }
+    }
+    let mut conflicted = HashSet::new();
+    for path in &conflict_paths {
+        if path.utf8 && safe_path(&path.text) {
+            conflicted.insert(path.text.clone());
+        }
+    }
+    let mut evaluate = index_paths.clone();
+    for path in &conflicted {
+        evaluate.insert(path.clone());
     }
     for change in changes {
-        if change.status != "deleted" && safe_path(&change.path) {
-            current_paths.insert(change.path.clone());
+        if safe_path(&change.path) {
+            evaluate.insert(change.path.clone());
         }
-    }
-    let mut current_exists = HashSet::new();
-    let mut current_link = HashSet::new();
-    for path in &current_paths {
-        match disk_kind(root, path) {
-            Disk::Absent => {}
-            Disk::Symlink => {
-                current_exists.insert(path.clone());
-                current_link.insert(path.clone());
-            }
-            Disk::File { .. } => {
-                current_exists.insert(path.clone());
+        if let Some(old) = &change.old_path {
+            if safe_path(old) {
+                evaluate.insert(old.clone());
             }
         }
     }
+    let mut work_exists = HashSet::new();
+    let mut work_link = HashSet::new();
+    for path in &evaluate {
+        match classify_worktree(root, path) {
+            Work::File { .. } => {
+                work_exists.insert(path.clone());
+            }
+            Work::Link => {
+                work_exists.insert(path.clone());
+                work_link.insert(path.clone());
+            }
+            Work::Absent | Work::Blocked(_) => {}
+        }
+    }
+    let current_paths = evaluate;
 
     let mut baseline_facts = Vec::new();
     let mut current_facts = Vec::new();
     let mut files_checked = 0usize;
+    let mut counted = HashSet::new();
     let mut not_checked_unchanged = 0usize;
     let mut unresolved_omitted = 0usize;
-    let mut non_utf8 = false;
+    let mut inconclusive: HashMap<String, String> = HashMap::new();
 
     for entry in &tree {
         if !entry.path.utf8 {
             non_utf8 = true;
             continue;
         }
-        consider(
+        consider_baseline(
             root,
-            Some((commit, entry)),
-            &entry.path,
+            commit,
+            entry,
             rules,
             &baseline_exists,
             &baseline_link,
             &changed,
             &renamed,
-            true,
-            !current_paths.contains(&entry.path.text),
             &mut baseline_facts,
             &mut files_checked,
-            &mut not_checked_unchanged,
-            &mut unresolved_omitted,
+            &mut counted,
         )?;
     }
     for path in &current_paths {
-        let git_path = GitPath {
-            text: path.clone(),
-            utf8: true,
-        };
-        consider(
+        read_current(
             root,
-            None,
-            &git_path,
+            path,
             rules,
-            &current_exists,
-            &current_link,
+            &index_paths,
+            &index_exists,
+            &index_link,
+            &work_exists,
+            &work_link,
+            &conflicted,
             &changed,
             &renamed,
-            false,
-            true,
+            &staged,
             &mut current_facts,
             &mut files_checked,
+            &mut counted,
             &mut not_checked_unchanged,
             &mut unresolved_omitted,
+            &mut inconclusive,
         )?;
     }
 
-    let mut relationships = merge(&baseline_facts, &current_facts);
+    let mut relationships = merge(&baseline_facts, &current_facts, &inconclusive);
     let truncated = if relationships.len() > MAX_ROWS {
         relationships.truncate(MAX_ROWS);
         true
@@ -393,6 +435,18 @@ fn check(
             "Architecture output was cut short at {MAX_ROWS} relationships."
         ));
     }
+    if index_conflict {
+        limitations.push(
+            "The Git index has a conflict stage. Those paths were not read as architecture evidence, so this check is not a pass."
+                .into(),
+        );
+    }
+    let complete = complete && !index_conflict;
+    let status = if status == "compliant" && index_conflict {
+        "incomplete"
+    } else {
+        status
+    };
     Ok(ArchitectureReport {
         configured: true,
         status: status.into(),
@@ -426,108 +480,279 @@ fn rule_view(rule: &ArchRule) -> ArchitectureRule {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn consider(
+fn consider_baseline(
     root: &Path,
-    baseline: Option<(&str, &TreeEntry)>,
-    path: &GitPath,
+    commit: &str,
+    entry: &TreeEntry,
     rules: &[ArchRule],
     exists: &HashSet<String>,
     links: &HashSet<String>,
     changed: &HashSet<String>,
     renamed: &HashMap<String, String>,
-    is_baseline: bool,
-    count_file: bool,
     out: &mut Vec<Fact>,
     files_checked: &mut usize,
-    not_checked_unchanged: &mut usize,
-    unresolved_omitted: &mut usize,
+    counted: &mut HashSet<String>,
 ) -> Result<()> {
-    if !path.utf8 || !safe_path(&path.text) {
+    if !entry.path.utf8 || !safe_path(&entry.path.text) {
         return Ok(());
     }
-    if baseline.is_some_and(|(_, entry)| entry.symlink) || links.contains(&path.text) {
-        if matches_from(rules, &path.text) {
+    if !matches_from(rules, &entry.path.text) {
+        return Ok(());
+    }
+    if entry.symlink || links.contains(&entry.path.text) {
+        out.push(gap(
+            &entry.path,
+            renamed,
+            changed,
+            "baseline",
+            false,
+            "the file is a symlink and was not followed",
+        ));
+        return Ok(());
+    }
+    if !matches!(role(&entry.path.text), Some(Role::Script)) {
+        return Ok(());
+    }
+    let in_change = in_change_set(&entry.path.text, changed, renamed);
+    match baseline_text(root, commit, &entry.path.text)? {
+        Body::Missing => Ok(()),
+        Body::Gap(reason) => {
             out.push(gap(
-                path,
+                &entry.path,
                 renamed,
                 changed,
-                "the file is a symlink and was not followed",
+                "baseline",
+                false,
+                reason,
             ));
-        }
-        return Ok(());
-    }
-    let Some(role) = role(&path.text) else {
-        return Ok(());
-    };
-    if !matches_from(rules, &path.text) {
-        return Ok(());
-    }
-    let in_change = changed.contains(&path.text)
-        || renamed
-            .get(&path.text)
-            .is_some_and(|old| changed.contains(old));
-    match role {
-        Role::Unchecked(language) => {
-            if is_baseline {
-                return Ok(());
-            }
-            if in_change {
-                out.push(Fact {
-                    key_path: key_path(&path.text, renamed),
-                    display_path: path.text.clone(),
-                    specifier: String::new(),
-                    kind: language.into(),
-                    rule_id: String::new(),
-                    bucket: "not-checked",
-                    line: 0,
-                    column: 0,
-                    end_line: 0,
-                    end_column: 0,
-                    resolved: None,
-                    restriction: String::new(),
-                    evidence: Evidence::StaticAnalysis,
-                    severity: "info".into(),
-                    description: String::new(),
-                    in_change: true,
-                    note: language.into(),
-                });
-            } else {
-                *not_checked_unchanged += 1;
-            }
             Ok(())
         }
-        Role::Script => {
-            let body = if let Some((commit, _)) = baseline {
-                baseline_text(root, commit, &path.text)?
-            } else {
-                current_text(root, &path.text)?
+        Body::Text(text) => {
+            count_file(&entry.path.text, counted, files_checked);
+            let _ = parse_text(
+                &entry.path.text,
+                &text,
+                rules,
+                exists,
+                links,
+                renamed,
+                in_change,
+                "baseline",
+                false,
+                false,
+                out,
+                &mut 0,
+            );
+            Ok(())
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn read_current(
+    root: &Path,
+    path: &str,
+    rules: &[ArchRule],
+    index_paths: &BTreeSet<String>,
+    index_exists: &HashSet<String>,
+    index_link: &HashSet<String>,
+    work_exists: &HashSet<String>,
+    work_link: &HashSet<String>,
+    conflicted: &HashSet<String>,
+    changed: &HashSet<String>,
+    renamed: &HashMap<String, String>,
+    staged: &HashSet<String>,
+    out: &mut Vec<Fact>,
+    files_checked: &mut usize,
+    counted: &mut HashSet<String>,
+    not_checked_unchanged: &mut usize,
+    unresolved_omitted: &mut usize,
+    inconclusive: &mut HashMap<String, String>,
+) -> Result<()> {
+    if !safe_path(path) || !path_is_relevant(rules, path) {
+        return Ok(());
+    }
+    let in_change = in_change_set(path, changed, renamed);
+    let staged_path = staged.contains(path);
+    let git_path = GitPath {
+        text: path.to_string(),
+        utf8: true,
+    };
+    if let Some(Role::Unchecked(language)) = role(path) {
+        let linked = index_link.contains(path)
+            || matches!(classify_worktree(root, path), Work::Link | Work::Blocked(_));
+        if linked {
+            let note = match classify_worktree(root, path) {
+                Work::Blocked(note) => note,
+                _ => "the file is a symlink and was not followed",
             };
-            match body {
-                Body::Missing => Ok(()),
-                Body::Gap(reason) => {
-                    out.push(gap(path, renamed, changed, reason));
-                    Ok(())
-                }
-                Body::Text(text) => {
-                    if count_file {
-                        *files_checked += 1;
-                    }
-                    parse_text(
-                        &path.text,
-                        &text,
-                        rules,
-                        exists,
-                        links,
-                        renamed,
-                        in_change,
-                        is_baseline,
-                        out,
-                        unresolved_omitted,
-                    );
-                    Ok(())
-                }
+            out.push(gap(&git_path, renamed, changed, "both", staged_path, note));
+            inconclusive.insert(path.to_string(), note.to_string());
+            return Ok(());
+        }
+        if in_change {
+            out.push(Fact {
+                key_path: key_path(path, renamed),
+                display_path: path.to_string(),
+                source: "both",
+                staged: staged_path,
+                specifier: String::new(),
+                kind: language.into(),
+                rule_id: String::new(),
+                bucket: "not-checked",
+                line: 0,
+                column: 0,
+                end_line: 0,
+                end_column: 0,
+                resolved: None,
+                restriction: String::new(),
+                evidence: Evidence::StaticAnalysis,
+                severity: "info".into(),
+                description: String::new(),
+                in_change: true,
+                note: language.into(),
+            });
+        } else {
+            *not_checked_unchanged += 1;
+        }
+        return Ok(());
+    }
+
+    let index_body = if conflicted.contains(path) {
+        Body::Gap("the index entry is a conflict and was not read")
+    } else {
+        load_index(root, path, index_paths, index_link)?
+    };
+    let work_body = load_work(root, path)?;
+    let mut index_facts = Vec::new();
+    let mut work_facts = Vec::new();
+    let mut index_gap = None;
+    let mut work_gap = None;
+    let mut blocked = None;
+    let mut count_omitted = true;
+
+    match &index_body {
+        Body::Missing => {}
+        Body::Gap(note) => {
+            index_gap = Some(*note);
+            blocked = Some(*note);
+        }
+        Body::Text(text) => {
+            count_file(path, counted, files_checked);
+            if parse_text(
+                path,
+                text,
+                rules,
+                index_exists,
+                index_link,
+                renamed,
+                in_change,
+                "index",
+                staged_path,
+                count_omitted,
+                &mut index_facts,
+                unresolved_omitted,
+            ) {
+                blocked = Some("the index copy could not be fully read");
+            }
+            count_omitted = false;
+        }
+    }
+    match &work_body {
+        Body::Missing => {}
+        Body::Gap(note) => {
+            work_gap = Some(*note);
+            blocked = Some(*note);
+        }
+        Body::Text(text) => {
+            count_file(path, counted, files_checked);
+            if parse_text(
+                path,
+                text,
+                rules,
+                work_exists,
+                work_link,
+                renamed,
+                in_change,
+                "working-tree",
+                false,
+                count_omitted,
+                &mut work_facts,
+                unresolved_omitted,
+            ) {
+                blocked = Some("the working-tree copy could not be fully read");
             }
         }
+    }
+    if let Some(note) = blocked {
+        inconclusive.insert(path.to_string(), note.to_string());
+    }
+    absorb(out, index_facts, work_facts);
+    match (index_gap, work_gap) {
+        (Some(note), Some(other)) if note == other => {
+            out.push(gap(&git_path, renamed, changed, "both", staged_path, note));
+        }
+        (Some(note), Some(other)) => {
+            let combined = format!("{note}. {other}");
+            out.push(gap(
+                &git_path,
+                renamed,
+                changed,
+                "both",
+                staged_path,
+                &combined,
+            ));
+        }
+        (Some(note), None) => {
+            out.push(gap(&git_path, renamed, changed, "index", staged_path, note));
+        }
+        (None, Some(note)) => {
+            out.push(gap(
+                &git_path,
+                renamed,
+                changed,
+                "working-tree",
+                false,
+                note,
+            ));
+        }
+        (None, None) => {}
+    }
+    Ok(())
+}
+
+fn absorb(out: &mut Vec<Fact>, index_facts: Vec<Fact>, work_facts: Vec<Fact>) {
+    let work_keys: HashSet<Key> = work_facts.iter().map(key_of).collect();
+    let index_keys: HashSet<Key> = index_facts.iter().map(key_of).collect();
+    for mut fact in index_facts {
+        if work_keys.contains(&key_of(&fact)) {
+            fact.source = "both";
+            out.push(fact);
+        } else if fact.bucket != "compliant" {
+            // A permitted import that survives only in the index is the
+            // baseline copy of a file the working tree has already edited.
+            // Violations, gaps and unresolved specifiers from that copy stay.
+            out.push(fact);
+        }
+    }
+    for fact in work_facts {
+        if !index_keys.contains(&key_of(&fact)) {
+            out.push(fact);
+        }
+    }
+}
+
+fn in_change_set(path: &str, changed: &HashSet<String>, renamed: &HashMap<String, String>) -> bool {
+    changed.contains(path) || renamed.get(path).is_some_and(|old| changed.contains(old))
+}
+
+fn path_is_relevant(rules: &[ArchRule], path: &str) -> bool {
+    matches_from(rules, path) && role(path).is_some()
+}
+
+fn count_file(path: &str, counted: &mut HashSet<String>, files_checked: &mut usize) {
+    if counted.insert(path.to_string()) {
+        *files_checked += 1;
     }
 }
 
@@ -540,15 +765,17 @@ fn parse_text(
     links: &HashSet<String>,
     renamed: &HashMap<String, String>,
     in_change: bool,
-    is_baseline: bool,
+    source: &'static str,
+    staged: bool,
+    count_omitted: bool,
     out: &mut Vec<Fact>,
     unresolved_omitted: &mut usize,
-) {
+) -> bool {
     let Some(ext) = extension(path) else {
-        return;
+        return false;
     };
     let Some(adapter) = adapter_for(ext) else {
-        return;
+        return false;
     };
     let key = key_path(path, renamed);
     let analysis = match adapter.analyze(path, text) {
@@ -558,25 +785,106 @@ fn parse_text(
                 path,
                 &key,
                 in_change,
+                source,
+                staged,
                 "the parser could not read this file",
             ));
-            return;
+            return true;
         }
     };
-    if !analysis.diagnostics.is_empty() {
+    let inconclusive = !analysis.diagnostics.is_empty();
+    if inconclusive {
         out.push(gap_at(
             path,
             &key,
             in_change,
+            source,
+            staged,
             "the parser reported a syntax error, so this file's import list may be incomplete",
         ));
     }
     for import in &analysis.imports {
         let kind = import.kind.as_str();
+        if import.kind == ImportKind::RequireUnknown {
+            out.push(Fact {
+                key_path: key.clone(),
+                display_path: path.into(),
+                source,
+                staged,
+                specifier: import.source.clone(),
+                kind: kind.into(),
+                rule_id: String::new(),
+                bucket: "incomplete",
+                line: import.range.start_line,
+                column: import.range.start_column,
+                end_line: import.range.end_line,
+                end_column: import.range.end_column,
+                resolved: None,
+                restriction: String::new(),
+                evidence: Evidence::Syntax,
+                severity: "info".into(),
+                description: String::new(),
+                in_change,
+                note: "the require() argument is not a string literal, so it was not checked. This is not a pass."
+                    .into(),
+            });
+            continue;
+        }
+        if import.kind == ImportKind::Require {
+            out.push(Fact {
+                key_path: key.clone(),
+                display_path: path.into(),
+                source,
+                staged,
+                specifier: import.source.clone(),
+                kind: kind.into(),
+                rule_id: String::new(),
+                bucket: "not-checked",
+                line: import.range.start_line,
+                column: import.range.start_column,
+                end_line: import.range.end_line,
+                end_column: import.range.end_column,
+                resolved: None,
+                restriction: String::new(),
+                evidence: Evidence::Syntax,
+                severity: "info".into(),
+                description: String::new(),
+                in_change,
+                note: "CommonJS require()".into(),
+            });
+            continue;
+        }
+        if unsupported_specifier(&import.source) {
+            out.push(Fact {
+                key_path: key.clone(),
+                display_path: path.into(),
+                source,
+                staged,
+                specifier: import.source.clone(),
+                kind: kind.into(),
+                rule_id: String::new(),
+                bucket: "incomplete",
+                line: import.range.start_line,
+                column: import.range.start_column,
+                end_line: import.range.end_line,
+                end_column: import.range.end_column,
+                resolved: None,
+                restriction: String::new(),
+                evidence: Evidence::Syntax,
+                severity: "info".into(),
+                description: String::new(),
+                in_change,
+                note: "This specifier uses a backslash or an absolute path, which this resolver does not support. It was not checked and it is not a pass."
+                    .into(),
+            });
+            continue;
+        }
         if import.kind == ImportKind::DynamicUnknown {
             out.push(Fact {
                 key_path: key.clone(),
                 display_path: path.into(),
+                source,
+                staged,
                 specifier: import.source.clone(),
                 kind: kind.into(),
                 rule_id: String::new(),
@@ -604,7 +912,7 @@ fn parse_text(
         let Some(target) = resolved else {
             let relative = import.source.starts_with('.');
             if !relative && !in_change {
-                if !is_baseline {
+                if count_omitted {
                     *unresolved_omitted += 1;
                 }
                 continue;
@@ -612,6 +920,8 @@ fn parse_text(
             out.push(Fact {
                 key_path: key.clone(),
                 display_path: path.into(),
+                source,
+                staged,
                 specifier: import.source.clone(),
                 kind: kind.into(),
                 rule_id: String::new(),
@@ -649,6 +959,8 @@ fn parse_text(
             out.push(Fact {
                 key_path: key.clone(),
                 display_path: path.into(),
+                source,
+                staged,
                 specifier: import.source.clone(),
                 kind: kind.into(),
                 rule_id: rule.id.clone(),
@@ -670,6 +982,8 @@ fn parse_text(
             out.push(Fact {
                 key_path: key.clone(),
                 display_path: path.into(),
+                source,
+                staged,
                 specifier: import.source.clone(),
                 kind: kind.into(),
                 rule_id: String::new(),
@@ -688,6 +1002,11 @@ fn parse_text(
             });
         }
     }
+    inconclusive
+}
+
+fn unsupported_specifier(source: &str) -> bool {
+    source.contains('\\') || source.starts_with('/') || source.contains(':')
 }
 
 fn exception_applies(rule: &ArchRule, source: &str, target: &str) -> bool {
@@ -705,7 +1024,11 @@ fn exception_applies(rule: &ArchRule, source: &str, target: &str) -> bool {
     from_ok && to_ok
 }
 
-fn merge(baseline: &[Fact], current: &[Fact]) -> Vec<ArchitectureRelationship> {
+fn merge(
+    baseline: &[Fact],
+    current: &[Fact],
+    inconclusive: &HashMap<String, String>,
+) -> Vec<ArchitectureRelationship> {
     let mut base_map = HashMap::new();
     let mut current_map = HashMap::new();
     for fact in baseline {
@@ -734,7 +1057,18 @@ fn merge(baseline: &[Fact], current: &[Fact]) -> Vec<ArchitectureRelationship> {
     }
     for (key, fact) in &base_map {
         if fact.bucket == "violated" && !current_map.contains_key(key) {
-            rows.push(row(fact, "removed"));
+            let reason = inconclusive
+                .get(&fact.display_path)
+                .or_else(|| inconclusive.get(&fact.key_path));
+            if let Some(reason) = reason {
+                let mut copy = (*fact).clone();
+                copy.bucket = "incomplete";
+                copy.note =
+                    format!("This is not a confirmed removal and it is not a pass. {reason}");
+                rows.push(row(&copy, "uncertain"));
+            } else {
+                rows.push(row(fact, "removed"));
+            }
         }
     }
     rows.sort_by(|a, b| {
@@ -767,10 +1101,14 @@ fn key_of(fact: &Fact) -> Key {
 }
 
 fn row(fact: &Fact, comparison: &str) -> ArchitectureRelationship {
-    let status = if comparison == "removed" {
-        "removed"
-    } else {
-        fact.bucket
+    let status = match comparison {
+        "removed" => "removed",
+        "uncertain" => "incomplete",
+        _ => fact.bucket,
+    };
+    let source = match comparison {
+        "removed" | "uncertain" => "both",
+        _ => fact.source,
     };
     ArchitectureRelationship {
         rule_id: fact.rule_id.clone(),
@@ -789,6 +1127,7 @@ fn row(fact: &Fact, comparison: &str) -> ArchitectureRelationship {
         severity: fact.severity.clone(),
         message: explain(fact, status, comparison),
         in_change: fact.in_change,
+        source: source.into(),
     }
 }
 
@@ -798,7 +1137,7 @@ fn explain(fact: &Fact, status: &str, comparison: &str) -> String {
     } else {
         format!("{}:{}:{}", fact.display_path, fact.line, fact.column)
     };
-    match status {
+    let body = match status {
         "violated" => format!(
             "{} violation of `{}` ({}). {} imports `{}` ({}) which resolves to `{}`, matching `{}`. Evidence: static analysis. This is not proof the software is correct or secure.{}",
             if comparison == "introduced" { "Introduced" } else { "Existing" },
@@ -812,7 +1151,7 @@ fn explain(fact: &Fact, status: &str, comparison: &str) -> String {
             fact.note
         ),
         "removed" => format!(
-            "Removed violation of `{}` ({}). The baseline import `{}` ({}) at {} resolved to `{}` and matched `{}`. It is not in the working tree as that same edge. This is not proof the software is correct.",
+            "Confirmed removal of `{}` ({}). The baseline import `{}` ({}) at {} resolved to `{}` and matched `{}`. The index and the working tree were both read, or confirmed absent, and this edge is gone from both. This is not proof the software is correct.",
             fact.rule_id,
             fact.description,
             fact.specifier,
@@ -828,7 +1167,7 @@ fn explain(fact: &Fact, status: &str, comparison: &str) -> String {
             note = fact.note
         ),
         "not-checked" => format!(
-            "{place} is {language}. Architecture guard does not resolve {language} imports, so a matching rule was not checked and this file is not compliant.",
+            "{place} is {language}. Architecture guard does not resolve {language} imports, so a matching rule was not checked and this file is not compliant. This is not a pass.",
             language = fact.note
         ),
         "incomplete" => format!(
@@ -852,6 +1191,19 @@ fn explain(fact: &Fact, status: &str, comparison: &str) -> String {
             target = fact.resolved.as_deref().unwrap_or(""),
             note = fact.note
         ),
+    };
+    format!("{body}{}", copy_note(fact, comparison))
+}
+
+fn copy_note(fact: &Fact, comparison: &str) -> &'static str {
+    if comparison == "removed" || comparison == "uncertain" {
+        return "";
+    }
+    match (fact.source, fact.staged) {
+        ("index", true) => " Evidence copy: index (staged).",
+        ("index", false) => " Evidence copy: index.",
+        ("working-tree", _) => " Evidence copy: working tree.",
+        _ => "",
     }
 }
 
@@ -873,16 +1225,37 @@ fn gap(
     path: &GitPath,
     renamed: &HashMap<String, String>,
     changed: &HashSet<String>,
+    source: &'static str,
+    staged: bool,
     note: &str,
 ) -> Fact {
-    let in_change = changed.contains(&path.text);
-    gap_at(&path.text, &key_path(&path.text, renamed), in_change, note)
+    let in_change = changed.contains(&path.text)
+        || renamed
+            .get(&path.text)
+            .is_some_and(|old| changed.contains(old));
+    gap_at(
+        &path.text,
+        &key_path(&path.text, renamed),
+        in_change,
+        source,
+        staged,
+        note,
+    )
 }
 
-fn gap_at(path: &str, key: &str, in_change: bool, note: &str) -> Fact {
+fn gap_at(
+    path: &str,
+    key: &str,
+    in_change: bool,
+    source: &'static str,
+    staged: bool,
+    note: &str,
+) -> Fact {
     Fact {
         key_path: key.into(),
         display_path: path.into(),
+        source,
+        staged,
         specifier: String::new(),
         kind: "file".into(),
         rule_id: String::new(),
@@ -956,15 +1329,40 @@ fn baseline_text(root: &Path, commit: &str, path: &str) -> Result<Body> {
     }
 }
 
-fn current_text(root: &Path, path: &str) -> Result<Body> {
-    match disk_kind(root, path) {
-        Disk::Absent => Ok(Body::Missing),
-        Disk::Symlink => Ok(Body::Gap("the file is a symlink and was not followed")),
-        Disk::File { large: true } => Ok(Body::Gap(
+fn load_index(
+    root: &Path,
+    path: &str,
+    index_paths: &BTreeSet<String>,
+    index_link: &HashSet<String>,
+) -> Result<Body> {
+    if !index_paths.contains(path) {
+        return Ok(Body::Missing);
+    }
+    if index_link.contains(path) {
+        return Ok(Body::Gap("the file is a symlink and was not followed"));
+    }
+    match index_blob(root, path)? {
+        None => Ok(Body::Missing),
+        Some(bytes) if bytes.len() as u64 > MAX_BYTES => Ok(Body::Gap(
             "the file is larger than 1 MiB and was not parsed",
         )),
-        Disk::File { large: false } => {
-            let full = root.join(path);
+        Some(bytes) => match String::from_utf8(bytes) {
+            Ok(text) => Ok(Body::Text(text)),
+            Err(_) => Ok(Body::Gap("the file is not UTF-8 and was not parsed")),
+        },
+    }
+}
+
+fn load_work(root: &Path, path: &str) -> Result<Body> {
+    match classify_worktree(root, path) {
+        Work::Absent => Ok(Body::Missing),
+        Work::Link => Ok(Body::Gap("the file is a symlink and was not followed")),
+        Work::Blocked(note) => Ok(Body::Gap(note)),
+        Work::File { large: true } => Ok(Body::Gap(
+            "the file is larger than 1 MiB and was not parsed",
+        )),
+        Work::File { large: false } => {
+            let full = work_path(root, path);
             match fs::read(&full) {
                 Ok(bytes) => match String::from_utf8(bytes) {
                     Ok(text) => Ok(Body::Text(text)),
@@ -976,25 +1374,56 @@ fn current_text(root: &Path, path: &str) -> Result<Body> {
     }
 }
 
-enum Disk {
+enum Work {
     Absent,
-    Symlink,
     File { large: bool },
+    Link,
+    Blocked(&'static str),
 }
 
-fn disk_kind(root: &Path, rel: &str) -> Disk {
-    let Ok(meta) = fs::symlink_metadata(root.join(rel)) else {
-        return Disk::Absent;
-    };
-    if meta.file_type().is_symlink() {
-        return Disk::Symlink;
+/// Walk each path component with `symlink_metadata`. A symlink component
+/// stops the walk, so an ancestor directory link is not followed and the
+/// bytes beyond it are not read.
+fn classify_worktree(root: &Path, rel: &str) -> Work {
+    if !safe_path(rel) {
+        return Work::Absent;
     }
-    if !meta.is_file() {
-        return Disk::Absent;
+    let mut current = root.to_path_buf();
+    let segments: Vec<&str> = rel.split('/').collect();
+    for (index, segment) in segments.iter().enumerate() {
+        current.push(segment);
+        let Ok(meta) = fs::symlink_metadata(&current) else {
+            return Work::Absent;
+        };
+        let last = index + 1 == segments.len();
+        if meta.file_type().is_symlink() {
+            return if last {
+                Work::Link
+            } else {
+                Work::Blocked("an ancestor directory is a symlink and was not followed")
+            };
+        }
+        if last {
+            if !meta.is_file() {
+                return Work::Absent;
+            }
+            return Work::File {
+                large: meta.len() > MAX_BYTES,
+            };
+        }
+        if !meta.is_dir() {
+            return Work::Absent;
+        }
     }
-    Disk::File {
-        large: meta.len() > MAX_BYTES,
+    Work::Absent
+}
+
+fn work_path(root: &Path, rel: &str) -> std::path::PathBuf {
+    let mut full = root.to_path_buf();
+    for segment in rel.split('/') {
+        full.push(segment);
     }
+    full
 }
 
 fn safe_path(path: &str) -> bool {

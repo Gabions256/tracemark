@@ -263,10 +263,10 @@ On this branch. The policy file is `.tracemark/policy.toml`, parsed in `tracemar
 On this branch. The rules are an `architecture` array in the same `.tracemark/policy.toml`. See ADR 0012. The index schema stays 5.
 
 1. Relative JavaScript and TypeScript imports are resolved with the candidates the index already uses. There is no second graph and no TypeScript compiler.
-2. Each row names the rule, the file, the line and column, the specifier, the resolved path when there is one, the evidence class and the comparison with the baseline (`introduced`, `existing`, `removed`).
-3. An unresolved specifier is not a pass. Rust and Python files that match a rule are `not-checked`. A policy with no architecture rules checks nothing, and the output says so.
+2. Each row names the rule, the file, the line and column, the specifier, the resolved path when there is one, the evidence class, which copy was read (`both`, `index` or `working-tree`) and the comparison with the baseline (`introduced`, `existing`, `removed`, `uncertain`).
+3. An unresolved specifier is not a pass. `require()` is not checked. A backslash, a leading `/`, or a `:` in a specifier is incomplete, not a resolved miss. Rust and Python files that match a rule are `not-checked`. A policy with no architecture rules checks nothing, and the output says so. A symlink, including an ancestor directory, is not followed. A removal is confirmed only when the index and the working tree were both read or confirmed absent.
 4. A working-tree edit cannot drop a rule or add an exception. Only a newly introduced violation can block, and only when enforcement is applied. An existing violation stays visible.
-5. Tests cover permitted and restricted imports, overlapping rules, unresolved and dynamic imports, renames, deletions, baseline trust, malformed policy and unsupported languages.
+5. Tests cover permitted and restricted imports, overlapping rules, unresolved and dynamic imports, renames, deletions, baseline trust, malformed policy, unsupported languages, a staged violation with a clean working tree, a working-tree violation with a clean index, an unreadable file that must not count as a confirmed removal, `require()`, a backslash specifier, and an ancestor directory symlink.
 
 **B3 — Test intelligence**
 

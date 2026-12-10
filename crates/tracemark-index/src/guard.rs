@@ -338,6 +338,7 @@ fn evaluate(root: &Path, base: Option<&str>) -> Result<GuardReport> {
             status: change.status,
             path: change.path.clone(),
             old_path: change.old_path.clone(),
+            staged: change.staged,
         })
         .collect();
     let architecture = architecture::evaluate(root, &resolved.commit, policy, &path_changes)?;

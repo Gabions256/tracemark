@@ -327,6 +327,22 @@ impl<'a> Walk<'a> {
     fn import(&mut self, node: Node) -> bool {
         if self.family == Family::Script && node.kind() == "import_statement" {
             self.esm = true;
+            if let Some(clause) = node
+                .named_children(&mut node.walk())
+                .find(|child| child.kind() == "import_require_clause")
+            {
+                let source = self
+                    .field_text(clause, "source")
+                    .unwrap_or("")
+                    .trim_matches(['"', '\'', '`'])
+                    .to_string();
+                self.out.imports.push(Import {
+                    source,
+                    kind: ImportKind::Require,
+                    range: range(node),
+                });
+                return true;
+            }
         }
         let sources: Vec<&str> = match (self.family, node.kind()) {
             (Family::Script, "import_statement") => self
@@ -420,6 +436,41 @@ impl<'a> Walk<'a> {
         });
     }
 
+    fn record_require(&mut self, node: Node) {
+        let mut literal = None;
+        let mut other = false;
+        if let Some(args) = node.child_by_field_name("arguments") {
+            for child in args.named_children(&mut args.walk()) {
+                if child.kind() == "string" {
+                    if literal.is_some() {
+                        other = true;
+                    }
+                    literal = self
+                        .text(child)
+                        .map(|text| text.trim_matches(['"', '\'']).trim_matches('`').to_string());
+                } else {
+                    other = true;
+                }
+            }
+        } else {
+            other = true;
+        }
+        let (source, kind) = if !other {
+            if let Some(source) = literal {
+                (source, ImportKind::Require)
+            } else {
+                (String::new(), ImportKind::RequireUnknown)
+            }
+        } else {
+            (String::new(), ImportKind::RequireUnknown)
+        };
+        self.out.imports.push(Import {
+            source,
+            kind,
+            range: range(node),
+        });
+    }
+
     fn call(&mut self, node: Node) -> bool {
         let is_call = match self.family {
             Family::Python => node.kind() == "call",
@@ -437,6 +488,15 @@ impl<'a> Walk<'a> {
         // It is not a function call, and a non-literal argument is not a path.
         if self.family == Family::Script && function.kind() == "import" {
             self.record_dynamic(node);
+            return true;
+        }
+        // `require("./x")` is CommonJS. It is recorded so a check can say it
+        // was not evaluated. It is not a function call this engine links.
+        if self.family == Family::Script
+            && function.kind() == "identifier"
+            && self.text(function) == Some("require")
+        {
+            self.record_require(node);
             return true;
         }
         let callee = match function.kind() {
@@ -1166,7 +1226,10 @@ mod tests {
              export type { U } from './u';\n\
              export * from './star';\n\
              const a = import('./dyn');\n\
-             const b = import(name);\n",
+             const b = import(name);\n\
+             const c = require('./c');\n\
+             const d = require(name);\n\
+             import e = require('./e');\n",
         );
         let got: Vec<_> = a
             .imports
@@ -1184,6 +1247,9 @@ mod tests {
                 (ImportKind::Reexport, "./star", 6),
                 (ImportKind::Dynamic, "./dyn", 7),
                 (ImportKind::DynamicUnknown, "", 8),
+                (ImportKind::Require, "./c", 9),
+                (ImportKind::RequireUnknown, "", 10),
+                (ImportKind::Require, "./e", 11),
             ]
         );
     }

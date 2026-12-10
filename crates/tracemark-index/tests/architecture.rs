@@ -507,6 +507,7 @@ fn deleting_the_importer_removes_the_violation() {
     );
     commit(&root);
     fs::remove_file(root.join("src/ui/card.ts")).unwrap();
+    git(&root, &["add", "-A"]);
     let report = guard(&root);
     assert!(of(&report, "violated").is_empty());
     let removed = of(&report, "removed");
@@ -528,6 +529,7 @@ fn deleting_the_target_is_unresolved_and_not_still_a_violation() {
     );
     commit(&root);
     fs::remove_file(root.join("src/db/query.ts")).unwrap();
+    git(&root, &["add", "-A"]);
     let report = guard(&root);
     assert!(of(&report, "violated").is_empty());
     assert_eq!(of(&report, "removed").len(), 1);
@@ -603,6 +605,7 @@ fn removing_the_import_line_records_a_removed_violation() {
         "src/ui/card.ts",
         "import { button } from \"./button\";\nexport const card = button;\n",
     );
+    git(&root, &["add", "src/ui/card.ts"]);
     let report = guard(&root);
     assert_eq!(of(&report, "removed").len(), 1);
     assert!(of(&report, "violated").is_empty());
@@ -869,11 +872,10 @@ fn a_specifier_backslash_is_not_a_directory_separator() {
         "{:?}",
         report.architecture.relationships
     );
-    assert!(of(&report, "unresolved")
-        .iter()
-        .any(|row| row.specifier.contains('\\')));
-    let resolved = of(&report, "unresolved");
-    assert!(resolved.iter().all(|row| row.resolved.is_none()));
+    let gaps = of(&report, "incomplete");
+    assert!(gaps.iter().any(|row| row.specifier.contains('\\')));
+    assert!(gaps.iter().all(|row| row.resolved.is_none()));
+    assert!(of(&report, "unresolved").is_empty());
 }
 
 #[test]
@@ -1108,6 +1110,205 @@ fn change_guard_still_flags_a_protected_path() {
         .any(|finding| finding.rule == "protected-path"));
     assert_eq!(report.architecture.introduced, 1);
     assert!(!report.blocked);
+}
+
+#[test]
+fn a_staged_violation_survives_a_clean_working_tree() {
+    let root = repo("staged-hidden");
+    write(&root, ".tracemark/policy.toml", &policy("warn", UI_DB));
+    db_and_ui(&root);
+    write(
+        &root,
+        "src/ui/card.ts",
+        "import { button } from \"./button\";\nexport const card = button;\n",
+    );
+    commit(&root);
+    write(
+        &root,
+        "src/ui/card.ts",
+        "import { query } from \"../db/query\";\nexport const card = query;\n",
+    );
+    git(&root, &["add", "src/ui/card.ts"]);
+    write(
+        &root,
+        "src/ui/card.ts",
+        "import { button } from \"./button\";\nexport const card = button;\n",
+    );
+    let report = guard(&root);
+    let hit = of(&report, "violated");
+    assert_eq!(hit.len(), 1, "{:?}", report.architecture.relationships);
+    assert_eq!(hit[0].comparison, "introduced");
+    assert_eq!(hit[0].specifier, "../db/query");
+    assert!(
+        hit[0].message.contains("index"),
+        "the staged copy must be named: {}",
+        hit[0].message
+    );
+    assert!(of(&report, "compliant")
+        .iter()
+        .any(|row| row.specifier == "./button"));
+}
+
+#[test]
+fn a_working_tree_violation_is_kept_when_the_index_is_clean() {
+    let root = repo("worktree-only");
+    write(&root, ".tracemark/policy.toml", &policy("warn", UI_DB));
+    db_and_ui(&root);
+    write(
+        &root,
+        "src/ui/card.ts",
+        "import { button } from \"./button\";\nexport const card = button;\n",
+    );
+    commit(&root);
+    write(
+        &root,
+        "src/ui/card.ts",
+        "import { query } from \"../db/query\";\nexport const card = query;\n",
+    );
+    let report = guard(&root);
+    let hit = of(&report, "violated");
+    assert_eq!(hit.len(), 1, "{:?}", report.architecture.relationships);
+    assert_eq!(hit[0].specifier, "../db/query");
+    assert!(
+        hit[0].message.contains("working tree"),
+        "the working-tree copy must be named: {}",
+        hit[0].message
+    );
+}
+
+#[test]
+fn a_file_that_cannot_be_reread_is_not_a_confirmed_removal() {
+    let root = repo("uncertain-removal");
+    write(&root, ".tracemark/policy.toml", &policy("warn", UI_DB));
+    db_and_ui(&root);
+    write(
+        &root,
+        "src/ui/card.ts",
+        "import { query } from \"../db/query\";\nexport const card = query;\n",
+    );
+    commit(&root);
+    fs::write(root.join("src/ui/card.ts"), [0xff, 0xfe, 0xfd]).unwrap();
+    git(&root, &["add", "src/ui/card.ts"]);
+    let report = guard(&root);
+    assert!(
+        of(&report, "removed").is_empty(),
+        "unreadable bytes are not a confirmed removal: {:?}",
+        report.architecture.relationships
+    );
+    assert!(
+        report
+            .architecture
+            .relationships
+            .iter()
+            .any(|row| row.comparison == "uncertain"),
+        "{:?}",
+        report.architecture.relationships
+    );
+    assert!(!report.architecture.complete);
+    assert_ne!(report.architecture.status, "compliant");
+}
+
+#[test]
+fn require_is_not_a_silent_pass() {
+    let root = repo("require-gap");
+    write(&root, ".tracemark/policy.toml", &policy("warn", UI_DB));
+    db_and_ui(&root);
+    write(
+        &root,
+        "src/ui/card.ts",
+        "const query = require(\"../db/query\");\nexport const card = query;\n",
+    );
+    commit(&root);
+    let report = guard(&root);
+    assert!(of(&report, "violated").is_empty());
+    assert!(
+        report.architecture.not_checked >= 1 || report.architecture.incomplete >= 1,
+        "{:?}",
+        report.architecture.relationships
+    );
+    assert!(!report.architecture.complete);
+    assert_ne!(report.architecture.status, "compliant");
+    assert!(report
+        .architecture
+        .relationships
+        .iter()
+        .any(|row| { row.specifier == "../db/query" && row.message.contains("not a pass") }));
+}
+
+#[test]
+fn a_backslash_specifier_is_not_a_resolved_miss() {
+    let root = repo("backslash-path");
+    write(&root, ".tracemark/policy.toml", &policy("warn", UI_DB));
+    db_and_ui(&root);
+    write(
+        &root,
+        "src/ui/card.ts",
+        "import { query } from \"..\\\\db\\\\query\";\nexport const card = query;\n",
+    );
+    commit(&root);
+    let report = guard(&root);
+    assert!(of(&report, "violated").is_empty());
+    assert!(
+        of(&report, "unresolved").is_empty(),
+        "{:?}",
+        report.architecture
+    );
+    let gaps = of(&report, "incomplete");
+    assert!(
+        gaps.iter()
+            .any(|row| row.specifier.contains('\\') && row.message.contains("not a pass")),
+        "{:?}",
+        report.architecture.relationships
+    );
+    assert!(!report.architecture.complete);
+}
+
+#[test]
+fn a_symlinked_ancestor_directory_is_not_followed() {
+    let root = repo("symlink-ancestor");
+    write(&root, ".tracemark/policy.toml", &policy("warn", UI_DB));
+    db_and_ui(&root);
+    write(
+        &root,
+        "src/ui/card.ts",
+        "import { query } from \"../db/query\";\nexport const card = query;\n",
+    );
+    commit(&root);
+    let outside = Path::new(env!("CARGO_TARGET_TMPDIR")).join("arch-symlink-ancestor-outside");
+    let _ = fs::remove_dir_all(&outside);
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(
+        outside.join("card.ts"),
+        "import { secret } from \"./SECRET_MARKER_MODULE\";\nexport const card = secret;\n",
+    )
+    .unwrap();
+    fs::remove_dir_all(root.join("src/ui")).unwrap();
+    symlink_dir(&outside, &root.join("src/ui"));
+    let report = guard(&root);
+    let rendered = format!("{:?}", report.architecture.relationships);
+    assert!(
+        !rendered.contains("SECRET_MARKER_MODULE"),
+        "followed the directory symlink: {rendered}"
+    );
+    assert!(
+        report
+            .architecture
+            .relationships
+            .iter()
+            .any(|row| { row.message.contains("symlink") && row.message.contains("not") }),
+        "{rendered}"
+    );
+    assert!(of(&report, "removed").is_empty(), "{rendered}");
+    assert!(!report.architecture.complete);
+}
+
+fn symlink_dir(target: &Path, link: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
+    #[cfg(windows)]
+    std::os::windows::fs::symlink_dir(target, link).unwrap();
+    #[cfg(not(any(unix, windows)))]
+    panic!("no symlink support on this platform");
 }
 
 #[test]
