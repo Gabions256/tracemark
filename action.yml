@@ -109,8 +109,16 @@ runs:
           echo "::warning::python is not available, so the review comment was not posted or changed"
           exit 0
         fi
-        login=$(gh api user --jq .login 2>/dev/null || true)
-        login=$(printf '%s' "$login" | tr -d '\r\n')
+        set +e
+        login=$(gh api user --jq .login 2>/dev/null)
+        user_status=$?
+        set -e
+        if [ "$user_status" -ne 0 ]; then
+          # The lookup failed. Stdout may hold an error body, which is not an identity.
+          login=""
+        else
+          login=$(printf '%s' "$login" | tr -d '\r\n')
+        fi
         comments="$RUNNER_TEMP/tracemark-comments.json"
         # Listing failed: we cannot tell which comments are ours, so we change none.
         gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --paginate > "$comments" || {

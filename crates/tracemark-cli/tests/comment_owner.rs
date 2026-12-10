@@ -246,6 +246,10 @@ fn the_action_uses_the_owner_selector() {
     assert!(!text.contains("echo \"$TM_DEFAULT_WORKFLOW_TOKEN\""));
     assert!(text.contains("[ \"$code\" -eq 2 ]"));
     assert!(text.contains("[!0-9]"));
+    assert!(
+        text.contains("user_status"),
+        "a failed user lookup must not be treated as an identity"
+    );
     let selector = std::fs::read_to_string(script()).unwrap();
     assert!(selector.contains("hmac.compare_digest"));
     assert!(!selector.contains("print(os.environ"));

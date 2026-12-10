@@ -129,6 +129,21 @@ def main(argv):
         os.environ.get(DEFAULT_WORKFLOW_TOKEN, ""),
     )
     if owner is None:
+        # No token characters. This distinguishes a bad login from a token
+        # that is not the workflow token.
+        supplied = token_text(os.environ.get(SUPPLIED_TOKEN, ""))
+        default = token_text(os.environ.get(DEFAULT_WORKFLOW_TOKEN, ""))
+        equal = bool(supplied) and bool(default) and hmac.compare_digest(supplied, default)
+        if args.login == "":
+            kind = "empty"
+        elif valid_owner(args.login):
+            kind = "valid"
+        else:
+            kind = "invalid"
+        print(
+            f"tracemark: comment owner unresolved login={kind} tokens_equal={int(equal)}",
+            file=sys.stderr,
+        )
         return 2
     with open(args.comments, encoding="utf-8") as handle:
         text = handle.read()
