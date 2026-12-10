@@ -34,7 +34,7 @@ Everything runs on your computer. Nothing is uploaded, and no AI is involved.
 | **Approve after checking the listed items** | A wide reach. Many places call what changed. |
 | **No rule flagged a risk** | The rules found nothing. That is not proof the change is correct. |
 
-Every finding shows the exact file:line behind it. Open those places and check them.
+Every finding shows the exact file:line behind it. Open those places and check them. The same screen lists existing JavaScript and TypeScript tests the evidence connects to the change. None of those tests were executed. A listed test is not coverage and not proof the change is correct.
 
 ## 4. Read the evidence labels
 
@@ -54,6 +54,7 @@ Tracemark never says code works. It shows what is written, what is connected, an
     tracemark explain function handleCheckout     # its structure and limits
     tracemark review --base main                  # check a change
     tracemark guard                               # allowed and protected paths
+    tracemark tests --base HEAD                   # which existing tests to consider
     tracemark report --format html > report.html  # a page to share
 
 Add `--json` to any command for machine-readable output.
@@ -78,6 +79,7 @@ The agent can then find symbols, follow calls and review its own edits before ca
 - Without architecture rules, `review` does not check imports. With rules, only relative JavaScript and TypeScript imports are checked. A deleted target is unresolved, not a pass.
 - Change guard reads `.tracemark/policy.toml` from the baseline commit. A working-tree edit of that file does not authorise the change. A path inside the allowed list is not proof the change is correct. With no `--base`, the baseline is discovered from the repository. That is not independent owner approval, and enforce is not applied. A policy file in Git does not prove a person approved it.
 - Architecture guard reads `architecture` rules from that same trusted file. It checks relative JavaScript and TypeScript imports, and it reads the index and the working tree separately. `require()`, a backslash or absolute specifier, an unresolved import, a Rust or Python file, a symlink (including an ancestor directory), and a policy with no rules are not passes. A removal is confirmed only when both copies were read or confirmed absent. Permission denied and other I/O errors are not absence. A non-UTF-8 path keeps the check incomplete. A passing rule is not proof the software is correct or secure. Only a newly introduced violation can block, and only when enforcement is applied.
+- `tracemark tests` recommends existing JavaScript and TypeScript tests. It does not run them. A filename match is a heuristic, not a compiler result. Package names, aliases and `require()` are not resolved. A deleted or unreadable test stays visible and cannot be run. A specifier that names a missing file is a historical path match, not a current import. When no present test is recommended, that does not mean no tests are necessary.
 - Rust calls inside macros (`println!`, `assert!`) are not seen.
 - `symbols`, `graph`, `explain` and `report` refuse a stale index, and they refuse an index that has never finished a scan. Scan again, or pass `--allow-stale` to read a finished scan that is now out of date. `--allow-stale` does not invent a scan that never happened.
 - Rust and Python imports are not resolved to files.

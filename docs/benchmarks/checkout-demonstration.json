@@ -1,0 +1,342 @@
+{
+  "base": "HEAD",
+  "base_commit": "6b27ada8dfbd38be411971553134e4bd31766f86",
+  "tests_discovered": 6,
+  "cases_discovered": 6,
+  "tests_recommended": 3,
+  "tests_gaps": 0,
+  "tests_executed": 0,
+  "test_results": "not available",
+  "runtime_coverage": "not measured",
+  "outcome": "recommendations",
+  "outcome_note": "These are existing tests the evidence connects to the change. They were not executed. A recommendation is not coverage, a pass, or proof the change is correct.",
+  "complete": false,
+  "truncated": false,
+  "depth": 3,
+  "files_considered": 11,
+  "recommendations_omitted": 0,
+  "recommendations": [
+    {
+      "path": "src/checkout/CheckoutService.test.ts",
+      "availability": "present",
+      "test_name": null,
+      "class": "linked",
+      "reasons": [
+        {
+          "class": "linked",
+          "evidence": "StaticAnalysis",
+          "relationship": "direct-import",
+          "resolution": "current",
+          "message": "The test file imports `src/checkout/CheckoutService.ts` (value, both). The path candidates for `./CheckoutService` include this file.",
+          "uncertainty": "This is a file-path convention, not the TypeScript compiler. It is not proof the test runs the change, passes, or asserts the right thing.",
+          "changed_path": "src/checkout/CheckoutService.ts",
+          "changed_symbols": [
+            "placeOrder (text differs)"
+          ],
+          "symbol_note": "The index and the working tree do not show the same symbol text changes. Both are listed. They were not collapsed.",
+          "chain": [
+            "src/checkout/CheckoutService.test.ts",
+            "src/checkout/CheckoutService.ts"
+          ],
+          "path": "src/checkout/CheckoutService.test.ts",
+          "line": 1,
+          "column": 1,
+          "source": "both",
+          "staged": false
+        },
+        {
+          "class": "inferred",
+          "evidence": "Inferred",
+          "relationship": "name-call",
+          "resolution": "not-applicable",
+          "message": "This test file calls `placeOrder`, and `src/checkout/CheckoutService.ts` declares placeOrder. This is a name match, not a verified call.",
+          "uncertainty": "A shared name is not a verified call. The receiver was not checked, and the test was not run.",
+          "changed_path": "src/checkout/CheckoutService.ts",
+          "changed_symbols": [
+            "placeOrder (text differs)"
+          ],
+          "symbol_note": "The index and the working tree do not show the same symbol text changes. Both are listed. They were not collapsed.",
+          "chain": [
+            "src/checkout/CheckoutService.test.ts",
+            "src/checkout/CheckoutService.ts"
+          ],
+          "path": "src/checkout/CheckoutService.test.ts",
+          "line": 5,
+          "column": 5,
+          "source": "both",
+          "staged": false
+        },
+        {
+          "class": "heuristic",
+          "evidence": "Inferred",
+          "relationship": "filename",
+          "resolution": "not-applicable",
+          "message": "The file name matches `src/checkout/CheckoutService.ts` by the convention key `checkout/CheckoutService`. This is a filename heuristic, not an import and not a compiler-verified relationship.",
+          "uncertainty": "A matching file name is not an import and not proof this test runs the changed file.",
+          "changed_path": "src/checkout/CheckoutService.ts",
+          "changed_symbols": [
+            "placeOrder (text differs)"
+          ],
+          "symbol_note": "The index and the working tree do not show the same symbol text changes. Both are listed. They were not collapsed.",
+          "chain": [
+            "src/checkout/CheckoutService.test.ts",
+            "src/checkout/CheckoutService.ts"
+          ],
+          "path": "src/checkout/CheckoutService.test.ts",
+          "line": 0,
+          "column": 0,
+          "source": "both",
+          "staged": false
+        }
+      ],
+      "cases": [
+        {
+          "name": "places an order",
+          "line": 4,
+          "column": 3,
+          "source": "both"
+        }
+      ]
+    },
+    {
+      "path": "tests/payment.test.ts",
+      "availability": "present",
+      "test_name": null,
+      "class": "linked",
+      "reasons": [
+        {
+          "class": "linked",
+          "evidence": "StaticAnalysis",
+          "relationship": "direct-import",
+          "resolution": "current",
+          "message": "The test file imports `src/checkout/CheckoutService.ts` (value, both). The path candidates for `../src/checkout/CheckoutService` include this file.",
+          "uncertainty": "This is a file-path convention, not the TypeScript compiler. It is not proof the test runs the change, passes, or asserts the right thing.",
+          "changed_path": "src/checkout/CheckoutService.ts",
+          "changed_symbols": [
+            "placeOrder (text differs)"
+          ],
+          "symbol_note": "The index and the working tree do not show the same symbol text changes. Both are listed. They were not collapsed.",
+          "chain": [
+            "tests/payment.test.ts",
+            "src/checkout/CheckoutService.ts"
+          ],
+          "path": "tests/payment.test.ts",
+          "line": 1,
+          "column": 1,
+          "source": "both",
+          "staged": false
+        },
+        {
+          "class": "inferred",
+          "evidence": "Inferred",
+          "relationship": "name-call",
+          "resolution": "not-applicable",
+          "message": "This test file calls `placeOrder`, and `src/checkout/CheckoutService.ts` declares placeOrder. This is a name match, not a verified call.",
+          "uncertainty": "A shared name is not a verified call. The receiver was not checked, and the test was not run.",
+          "changed_path": "src/checkout/CheckoutService.ts",
+          "changed_symbols": [
+            "placeOrder (text differs)"
+          ],
+          "symbol_note": "The index and the working tree do not show the same symbol text changes. Both are listed. They were not collapsed.",
+          "chain": [
+            "tests/payment.test.ts",
+            "src/checkout/CheckoutService.ts"
+          ],
+          "path": "tests/payment.test.ts",
+          "line": 4,
+          "column": 3,
+          "source": "both",
+          "staged": false
+        }
+      ],
+      "cases": [
+        {
+          "name": "bills the cart",
+          "line": 3,
+          "column": 1,
+          "source": "both"
+        }
+      ]
+    },
+    {
+      "path": "src/checkout/flow.test.ts",
+      "availability": "present",
+      "test_name": null,
+      "class": "inferred",
+      "reasons": [
+        {
+          "class": "inferred",
+          "evidence": "StaticAnalysis",
+          "relationship": "indirect-import",
+          "resolution": "current",
+          "message": "A resolved import chain of 2 hops reaches `src/checkout/CheckoutService.ts` (value, both).",
+          "uncertainty": "An indirect path-convention chain is not proof the test runs the change. Traversal stops at the documented depth.",
+          "changed_path": "src/checkout/CheckoutService.ts",
+          "changed_symbols": [
+            "placeOrder (text differs)"
+          ],
+          "symbol_note": "The index and the working tree do not show the same symbol text changes. Both are listed. They were not collapsed.",
+          "chain": [
+            "src/checkout/flow.test.ts",
+            "src/checkout/flow.ts",
+            "src/checkout/CheckoutService.ts"
+          ],
+          "path": "src/checkout/flow.ts",
+          "line": 1,
+          "column": 1,
+          "source": "both",
+          "staged": false
+        }
+      ],
+      "cases": [
+        {
+          "name": "runs checkout under another name",
+          "line": 3,
+          "column": 1,
+          "source": "both"
+        }
+      ]
+    }
+  ],
+  "rejections": [
+    {
+      "path": "src/checkout/CheckoutServiceHelper.test.ts",
+      "class": "heuristic",
+      "evidence": "Inferred",
+      "changed_path": "src/checkout/CheckoutService.ts",
+      "message": "The name is similar to `src/checkout/CheckoutService.ts`, but the convention key `checkout/CheckoutServiceHelper` is not `checkout/CheckoutService`. No resolved import connects them. This is not a recommendation."
+    }
+  ],
+  "discovered": [
+    {
+      "path": "src/checkout/CheckoutService.test.ts",
+      "cases": [
+        {
+          "name": "places an order",
+          "line": 4,
+          "column": 3,
+          "source": "both"
+        }
+      ],
+      "suites": [
+        {
+          "name": "checkout",
+          "line": 3,
+          "column": 1,
+          "source": "both"
+        }
+      ]
+    },
+    {
+      "path": "src/checkout/CheckoutServiceHelper.test.ts",
+      "cases": [
+        {
+          "name": "formats a checkout label",
+          "line": 3,
+          "column": 1,
+          "source": "both"
+        }
+      ],
+      "suites": []
+    },
+    {
+      "path": "src/checkout/DiscountCalculator.test.ts",
+      "cases": [
+        {
+          "name": "discounts large amounts",
+          "line": 3,
+          "column": 1,
+          "source": "both"
+        }
+      ],
+      "suites": []
+    },
+    {
+      "path": "src/checkout/flow.test.ts",
+      "cases": [
+        {
+          "name": "runs checkout under another name",
+          "line": 3,
+          "column": 1,
+          "source": "both"
+        }
+      ],
+      "suites": []
+    },
+    {
+      "path": "src/db/DatabaseRepository.test.ts",
+      "cases": [
+        {
+          "name": "saves a total",
+          "line": 3,
+          "column": 1,
+          "source": "both"
+        }
+      ],
+      "suites": []
+    },
+    {
+      "path": "tests/payment.test.ts",
+      "cases": [
+        {
+          "name": "bills the cart",
+          "line": 3,
+          "column": 1,
+          "source": "both"
+        }
+      ],
+      "suites": []
+    }
+  ],
+  "unsupported": [
+    {
+      "path": "src/checkout/CheckoutService.ts",
+      "line": 2,
+      "specifier": "@app/audit",
+      "kind": "value",
+      "source": "index",
+      "message": "The specifier is not a relative path. Package names and aliases are not resolved. This is not a recommendation and it is not a pass."
+    },
+    {
+      "path": "src/checkout/CheckoutService.ts",
+      "line": 3,
+      "specifier": "@app/audit",
+      "kind": "value",
+      "source": "working-tree",
+      "message": "The specifier is not a relative path. Package names and aliases are not resolved. This is not a recommendation and it is not a pass."
+    },
+    {
+      "path": "src/checkout/CheckoutService.ts",
+      "line": 10,
+      "specifier": "",
+      "kind": "dynamic-unknown",
+      "source": "index",
+      "message": "import() without a string was not resolved. It is not a recommendation and it is not a pass."
+    },
+    {
+      "path": "src/checkout/CheckoutService.ts",
+      "line": 13,
+      "specifier": "",
+      "kind": "dynamic-unknown",
+      "source": "working-tree",
+      "message": "import() without a string was not resolved. It is not a recommendation and it is not a pass."
+    }
+  ],
+  "limitations": [
+    "This check recommends existing tests. It does not run them. Tests executed: 0. Test results are not available. Runtime coverage was not measured. A recommendation is not proof a test passes, reaches the change, or asserts the right thing.",
+    "Only JavaScript and TypeScript files are considered. `*.test.*`, `*.spec.*`, and the directories `__tests__`, `tests`, `test` and `spec` are filename conventions. Jest, Vitest and Node's test runner were not configured or detected. No package script was run and no config file was evaluated.",
+    "A case title is recorded only when `it` or `test` is called with a plain string literal, and a suite title only for `describe`. The title is the literal text, not a value a runner produced. The recommendation names the file. A title is not proof that case reaches the change. `it.only` and a template with interpolation have no title.",
+    "Relative imports use the same path candidates as the index. This is not the TypeScript compiler, tsconfig paths or package exports. `require()`, a non-relative specifier, a backslash, a leading `/`, and a `:` in a specifier are not resolved. `import()` without a string is not resolved. None of these is a recommendation or a pass.",
+    "Traversal follows at most 3 resolved relative imports from a test file. A cycle is not followed again. A longer chain is not a recommendation.",
+    "The index and the working tree are read separately. A relationship that exists in only one copy is kept. `both` means the same relationship was found in both. Different copies are not collapsed. An import in one copy does not qualify a name match that exists only in the other copy.",
+    "The convention key removes one of `__tests__`, `tests`, `test` or `spec`, removes a trailing `.test` or `.spec`, and removes a leading `src/`. Equal keys are a heuristic. A similar name with a different key is rejected. A heuristic is not a compiler-verified relationship.",
+    "A call matched by name is inferred. It is added only when that same copy, the index or the working tree, also has an import that reaches the changed file. A historical import can qualify a name match in that same copy. An import in the other copy does not. Otherwise the name is rejected. A shared name is not a verified call.",
+    "A specifier that names a deleted path, or the old path of a rename, is relationship `historical-import` and resolution `historical`. It is not a current import. A file that is in the copy is `direct-import` or `indirect-import` with resolution `current`.",
+    "A deleted test file stays in the result with availability `deleted` and is not counted as a test that can be run. An unreadable current copy with no text is `unavailable`. Neither can be executed. `tests_recommended` counts present files only. `tests_gaps` counts the others.",
+    "A symbolic link is not followed, including an ancestor directory. A file over 1 MiB is not parsed. A non-UTF-8 path or file is skipped. Permission denied and other I/O errors are not absence.",
+    "Gitignored files are not listed. assume-unchanged and skip-worktree paths are incomplete, not a pass. Recommendations are computed when asked and are not stored in the index. The index schema stays 5.",
+    "No numerical confidence is reported. `linked`, `inferred` and `heuristic` describe why the test was selected. They are not probabilities and they are not the domain evidence class. Domain evidence is on each reason.",
+    "Ordering is deterministic: present files, then verification gaps, then linked, inferred, heuristic, then the test path.",
+    "This check is not complete. Missing recommendations are not proof that no test is relevant."
+  ]
+}

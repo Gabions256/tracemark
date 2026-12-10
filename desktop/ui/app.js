@@ -286,6 +286,22 @@ function renderReview(review) {
       }
     }
   }
+  if (review.tests) {
+    const tests = review.tests;
+    parts.push(el("p", { class: "muted", text:
+      `Tests: ${tests.tests_discovered} discovered, ${tests.tests_recommended} recommended, ${tests.tests_gaps || 0} verification gap(s), ${tests.tests_executed} executed. Results: ${tests.test_results}. Runtime coverage: ${tests.runtime_coverage}. ${tests.outcome_note}` }));
+    const rows = (tests.recommendations || []).slice(0, 12);
+    if (rows.length) {
+      parts.push(el("ul", { class: "findings" }, ...rows.map((row) => {
+        const why = (row.reasons && row.reasons[0] && row.reasons[0].message) || "";
+        return el("li", { class: "finding" },
+          el("div", { class: "finding-head" },
+            el("span", { class: "pill", text: row.availability && row.availability !== "present" ? row.availability : (row.class || "") }),
+            el("code", { class: "rule", text: row.path })),
+          el("p", { text: why }));
+      })));
+    }
+  }
   if (review.findings.length) {
     parts.push(el("ul", { class: "findings" }, ...review.findings.map((f) => {
       const card = el("li", { class: `finding sev-border-${f.severity.toLowerCase()}` },

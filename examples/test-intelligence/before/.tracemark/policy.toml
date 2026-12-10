@@ -1,0 +1,5 @@
+version = 1
+mode = "warn"
+allowed = ["src/checkout/**", "tests/**", ".tracemark/policy.toml"]
+protected = ["src/db/**"]
+architecture = [{ id = "checkout-db", description = "Checkout must not import the database", severity = "high", from = "src/checkout/**", to = "src/db/**" }]

@@ -210,6 +210,7 @@ fn mcp_server_speaks_json_rpc_and_answers_with_evidence() {
             "tracemark_explain",
             "tracemark_changes",
             "tracemark_review",
+            "tracemark_tests",
             "tracemark_guard"
         ]
     );
@@ -683,4 +684,128 @@ fn mcp_guard_reads_the_baseline_policy() {
         .unwrap()
         .iter()
         .any(|finding| finding["rule"] == "outside-scope" && finding["path"] == "src/sneak.ts"));
+}
+
+#[test]
+fn tests_command_reports_zero_executed() {
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cli-tests-command");
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(root.join("src")).unwrap();
+    let git = |args: &[&str]| {
+        let ok = Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@localhost",
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "core.autocrlf=false",
+            ])
+            .args(args)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "git {args:?}");
+    };
+    git(&["init", "-q"]);
+    fs::write(
+        root.join("src/checkout.ts"),
+        "export function placeOrder() { return 1; }\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("src/billing.test.ts"),
+        "import { placeOrder } from \"./checkout\";\n",
+    )
+    .unwrap();
+    git(&["add", "-A"]);
+    git(&["commit", "-q", "-m", "base"]);
+    fs::write(
+        root.join("src/checkout.ts"),
+        "export function placeOrder() { return 2; }\n",
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_tracemark"))
+        .args(["tests", "--json", "--base", "HEAD", "--project"])
+        .arg(&root)
+        .output()
+        .unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["tests_executed"], 0);
+    assert_eq!(report["test_results"], "not available");
+    assert_eq!(report["runtime_coverage"], "not measured");
+    let paths: Vec<_> = report["recommendations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(paths, ["src/billing.test.ts"]);
+    assert!(report["recommendations"][0]["test_name"].is_null());
+}
+
+#[test]
+fn mcp_tests_does_not_execute_tests() {
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cli-mcp-tests");
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(root.join("src")).unwrap();
+    let git = |args: &[&str]| {
+        let ok = Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@localhost",
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "core.autocrlf=false",
+            ])
+            .args(args)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "git {args:?}");
+    };
+    git(&["init", "-q"]);
+    fs::write(
+        root.join("src/checkout.ts"),
+        "export function placeOrder() { return 1; }\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("src/billing.test.ts"),
+        "import { placeOrder } from \"./checkout\";\n",
+    )
+    .unwrap();
+    git(&["add", "-A"]);
+    git(&["commit", "-q", "-m", "base"]);
+    fs::write(
+        root.join("src/checkout.ts"),
+        "export function placeOrder() { return 2; }\n",
+    )
+    .unwrap();
+    let replies = mcp_session(
+        &root,
+        &[
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"test","version":"0"}}}"#,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"tracemark_tests","arguments":{"base":"HEAD"}}}"#,
+        ],
+    );
+    let report = tool_json(&replies[1]);
+    assert_eq!(report["tests_executed"], 0);
+    assert_eq!(report["recommendations"][0]["path"], "src/billing.test.ts");
+    assert!(report["recommendations"][0]["class"] == "linked");
 }

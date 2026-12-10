@@ -175,6 +175,11 @@ pub struct CallSite {
     pub qualifier: Option<String>,
     pub form: CallForm,
     pub range: SourceRange,
+    /// First string argument of a script `it`, `test`, or `describe` call.
+    /// `None` for every other call, and when that argument is not a plain
+    /// string. This is the literal text, not a title a test runner produced.
+    #[serde(default)]
+    pub title: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

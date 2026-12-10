@@ -639,6 +639,37 @@ fn list_changes(root: &Path, commit: &str, policy: Option<&Policy>) -> Result<Li
     })
 }
 
+pub(crate) struct Edit {
+    pub status: &'static str,
+    pub path: String,
+    pub old_path: Option<String>,
+    pub staged: bool,
+    pub utf8: bool,
+    pub old_utf8: bool,
+    pub concealed: Option<&'static str>,
+}
+
+/// Path changes since `commit`, including untracked and concealed paths.
+/// Generated cache files are omitted the same way as a guard run with no
+/// protected pattern. This does not read the policy.
+pub(crate) fn edits(root: &Path, commit: &str) -> Result<(Vec<Edit>, Vec<String>)> {
+    let listed = list_changes(root, commit, None)?;
+    let edits = listed
+        .changes
+        .into_values()
+        .map(|change| Edit {
+            status: change.status,
+            path: change.path,
+            old_path: change.old_path,
+            staged: change.staged,
+            utf8: change.utf8,
+            old_utf8: change.old_utf8,
+            concealed: change.concealed,
+        })
+        .collect();
+    Ok((edits, listed.extra))
+}
+
 fn diff_change(
     status: &'static str,
     old: Option<GitPath>,
