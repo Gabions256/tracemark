@@ -1,6 +1,10 @@
 //! The review action updates only a comment it is allowed to own.
-//! These cases drive `action/select_review_comment.py`, which is what the
-//! action runs. A matching marker on someone else's comment is not enough.
+//!
+//! These cases run `action/select_review_comment.py`, the same program
+//! `action.yml` runs. Python 3 (`python3` or `python`) is required. The
+//! tokens below are sentinels, not credentials. The script decides the
+//! account by comparing `TM_SUPPLIED_TOKEN` with `TM_DEFAULT_WORKFLOW_TOKEN`.
+//! A flag that means "this is GitHub Actions" is not accepted.
 
 use std::io::Write;
 use std::path::PathBuf;
@@ -10,7 +14,11 @@ fn script() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../action/select_review_comment.py")
 }
 
-fn run(login: &str, actions: &str, comments: &str) -> (i32, String) {
+/// Stand-ins for the two token values. They never appear in the selector's output.
+const DEFAULT_WORKFLOW: &str = "workflow-token-sentinel";
+const CUSTOM: &str = "custom-token-sentinel";
+
+fn run(login: &str, supplied: &str, default_token: &str, comments: &str) -> (i32, String) {
     let file = tempfile_path();
     {
         let mut handle = std::fs::File::create(&file).unwrap();
@@ -20,15 +28,25 @@ fn run(login: &str, actions: &str, comments: &str) -> (i32, String) {
         .arg(script())
         .arg("--login")
         .arg(login)
-        .arg("--actions")
-        .arg(actions)
         .arg("--comments")
         .arg(&file)
+        .env_remove("TM_SUPPLIED_TOKEN")
+        .env_remove("TM_DEFAULT_WORKFLOW_TOKEN")
+        .env("TM_SUPPLIED_TOKEN", supplied)
+        .env("TM_DEFAULT_WORKFLOW_TOKEN", default_token)
         .output()
         .expect("run selector");
     let _ = std::fs::remove_file(file);
     let code = output.status.code().unwrap_or(1);
     let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+    for secret in [supplied, default_token] {
+        if secret.is_empty() {
+            continue;
+        }
+        assert!(!stdout.contains(secret), "selector printed a token");
+        assert!(!stderr.contains(secret), "selector printed a token");
+    }
     (code, stdout)
 }
 
@@ -69,69 +87,129 @@ fn comment(id: u64, login: &str, body: &str) -> String {
 const MARKER: &str = "<!-- tracemark-review -->\n### Tracemark review";
 
 #[test]
-fn updates_the_actions_own_comment() {
-    let comments = format!("[{}]", comment(10, "github-actions[bot]", MARKER));
-    let (code, id) = run("github-actions[bot]", "0", &comments);
-    assert_eq!((code, id.as_str()), (0, "10"));
+fn default_workflow_token_with_unavailable_user_lookup_updates_the_bot_comment() {
+    let comments = format!(
+        "[{},{}]",
+        comment(4, "octocat", MARKER),
+        comment(8, "github-actions[bot]", MARKER)
+    );
+    let (code, id) = run("", DEFAULT_WORKFLOW, DEFAULT_WORKFLOW, &comments);
+    assert_eq!((code, id.as_str()), (0, "8"));
 }
 
 #[test]
-fn leaves_another_participants_matching_comment_in_place() {
+fn custom_token_with_a_valid_identity_updates_that_account() {
+    let comments = format!(
+        "[{},{}]",
+        comment(8, "github-actions[bot]", MARKER),
+        comment(11, "alice", MARKER)
+    );
+    let (code, id) = run("alice", CUSTOM, DEFAULT_WORKFLOW, &comments);
+    assert_eq!((code, id.as_str()), (0, "11"));
+}
+
+#[test]
+fn custom_token_with_unavailable_identity_changes_nothing() {
+    let comments = format!("[{}]", comment(8, "github-actions[bot]", MARKER));
+    let (code, id) = run("", CUSTOM, DEFAULT_WORKFLOW, &comments);
+    assert_eq!(code, 2, "{id}");
+    assert!(id.is_empty(), "{id}");
+}
+
+#[test]
+fn custom_token_with_invalid_identity_changes_nothing() {
+    let comments = format!("[{}]", comment(8, "github-actions[bot]", MARKER));
+    for login in ["not a login", "owner\"inject", "github-actions[bot] "] {
+        let (code, id) = run(login, CUSTOM, DEFAULT_WORKFLOW, &comments);
+        assert_eq!(code, 2, "{login}: {id}");
+        assert!(id.is_empty(), "{login}: {id}");
+    }
+}
+
+#[test]
+fn another_accounts_matching_comment_is_not_updated() {
     let comments = format!("[{}]", comment(4, "octocat", MARKER));
-    let (code, id) = run("github-actions[bot]", "1", &comments);
+    let (code, id) = run("", DEFAULT_WORKFLOW, DEFAULT_WORKFLOW, &comments);
+    assert_eq!(code, 0, "{id}");
+    assert!(id.is_empty(), "would edit {id}");
+    let (code, id) = run("alice", CUSTOM, DEFAULT_WORKFLOW, &comments);
     assert_eq!(code, 0, "{id}");
     assert!(id.is_empty(), "would edit {id}");
 }
 
 #[test]
-fn creates_when_no_owned_comment_exists() {
-    let comments = format!(
-        "[{},{}]",
-        comment(4, "octocat", MARKER),
-        comment(5, "github-actions[bot]", "a normal comment")
-    );
-    let (code, id) = run("github-actions[bot]", "1", &comments);
-    assert_eq!(code, 0);
-    assert!(id.is_empty(), "{id}");
-}
-
-#[test]
-fn multiple_matches_update_only_the_latest_owned_comment() {
+fn multiple_matching_comments_update_only_the_latest_owned() {
     let comments = format!(
         "[{},{},{}]",
         comment(1, "github-actions[bot]", MARKER),
         comment(2, "octocat", MARKER),
         comment(9, "github-actions[bot]", MARKER)
     );
-    let (code, id) = run("github-actions[bot]", "0", &comments);
+    let (code, id) = run("", DEFAULT_WORKFLOW, DEFAULT_WORKFLOW, &comments);
     assert_eq!((code, id.as_str()), (0, "9"));
+
+    let comments = format!(
+        "[{},{},{}]",
+        comment(3, "alice", MARKER),
+        comment(4, "octocat", MARKER),
+        comment(12, "alice", MARKER)
+    );
+    let (code, id) = run("alice", CUSTOM, DEFAULT_WORKFLOW, &comments);
+    assert_eq!((code, id.as_str()), (0, "12"));
 }
 
 #[test]
-fn refuses_when_the_owner_cannot_be_established() {
-    let comments = format!("[{}]", comment(3, "github-actions[bot]", MARKER));
-    let (code, id) = run("", "0", &comments);
-    assert_eq!(code, 2, "{id}");
-    assert!(id.is_empty());
-    let (code, id) = run("not a login", "1", &comments);
-    assert_eq!(code, 2, "{id}");
-    assert!(id.is_empty());
-    let (code, id) = run("owner\"inject", "1", &comments);
-    assert_eq!(code, 2, "{id}");
-    assert!(id.is_empty());
-}
-
-#[test]
-fn the_actions_token_may_use_the_bot_account_when_user_lookup_is_empty() {
+fn invalid_identity_is_not_the_bot_even_for_the_default_workflow_token() {
     let comments = format!("[{}]", comment(8, "github-actions[bot]", MARKER));
-    let (code, id) = run("", "1", &comments);
-    assert_eq!((code, id.as_str()), (0, "8"));
+    let (code, id) = run("not a login", DEFAULT_WORKFLOW, DEFAULT_WORKFLOW, &comments);
+    assert_eq!(code, 2, "{id}");
+    assert!(id.is_empty(), "{id}");
+}
+
+#[test]
+fn empty_token_values_are_not_the_default_workflow_token() {
+    let comments = format!("[{}]", comment(8, "github-actions[bot]", MARKER));
+    let (code, id) = run("", "", "", &comments);
+    assert_eq!(code, 2, "{id}");
+    assert!(id.is_empty(), "{id}");
+    let (code, id) = run("", DEFAULT_WORKFLOW, "", &comments);
+    assert_eq!(code, 2, "{id}");
+    assert!(id.is_empty(), "{id}");
+}
+
+#[test]
+fn an_actions_flag_cannot_select_the_bot() {
+    let file = tempfile_path();
+    {
+        let mut handle = std::fs::File::create(&file).unwrap();
+        let comments = format!("[{}]", comment(8, "github-actions[bot]", MARKER));
+        handle.write_all(comments.as_bytes()).unwrap();
+    }
+    let output = command()
+        .arg(script())
+        .arg("--login")
+        .arg("")
+        .arg("--actions")
+        .arg("1")
+        .arg("--comments")
+        .arg(&file)
+        .env("TM_SUPPLIED_TOKEN", CUSTOM)
+        .env("TM_DEFAULT_WORKFLOW_TOKEN", DEFAULT_WORKFLOW)
+        .output()
+        .expect("run selector");
+    let _ = std::fs::remove_file(file);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success());
+    assert!(!stdout.contains('8'), "{stdout}");
+    assert!(!stdout.contains(CUSTOM) && !stderr.contains(CUSTOM));
+    assert!(!stdout.contains(DEFAULT_WORKFLOW) && !stderr.contains(DEFAULT_WORKFLOW));
 }
 
 #[test]
 fn a_comment_with_no_author_is_not_owned() {
     let comments = r#"[{"id":7,"user":null,"body":"<!-- tracemark-review -->"}]"#;
-    let (code, id) = run("github-actions[bot]", "1", comments);
+    let (code, id) = run("", DEFAULT_WORKFLOW, DEFAULT_WORKFLOW, comments);
     assert_eq!(code, 0);
     assert!(id.is_empty(), "{id}");
 }
@@ -148,14 +226,30 @@ fn the_action_uses_the_owner_selector() {
         !text.contains("startswith"),
         "a marker match without an owner must not select a comment"
     );
+    assert!(!text.contains("--actions"));
+    assert!(!text.contains("GITHUB_ACTIONS"));
+    assert!(text.contains("TM_SUPPLIED_TOKEN:"));
+    assert!(text.contains("TM_DEFAULT_WORKFLOW_TOKEN:"));
+    assert!(!text.contains("echo \"$TM_SUPPLIED_TOKEN\""));
+    assert!(!text.contains("echo \"$TM_DEFAULT_WORKFLOW_TOKEN\""));
     assert!(text.contains("[ \"$code\" -eq 2 ]"));
     assert!(text.contains("[!0-9]"));
+    let selector = std::fs::read_to_string(script()).unwrap();
+    assert!(selector.contains("hmac.compare_digest"));
+    assert!(!selector.contains("print(os.environ"));
+    assert!(!selector.contains("print(supplied"));
+    assert!(!selector.contains("print(default"));
 }
 
 #[test]
 fn paginated_comment_lists_are_all_read() {
     let first = format!("[{}]", comment(1, "github-actions[bot]", MARKER));
     let second = format!("[{}]", comment(2, "github-actions[bot]", MARKER));
-    let (code, id) = run("github-actions[bot]", "0", &format!("{first}\n{second}"));
+    let (code, id) = run(
+        "",
+        DEFAULT_WORKFLOW,
+        DEFAULT_WORKFLOW,
+        &format!("{first}\n{second}"),
+    );
     assert_eq!((code, id.as_str()), (0, "2"));
 }

@@ -9,7 +9,9 @@ action must not change any comment.
 """
 
 import argparse
+import hmac
 import json
+import os
 import re
 import sys
 
@@ -17,22 +19,41 @@ MARKER = "<!-- tracemark-review -->"
 # GitHub logins, including the "[bot]" suffix used by GitHub Apps.
 OWNER = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?(?:\[bot\])?$")
 ACTIONS_BOT = "github-actions[bot]"
+# Set by the action from the token it uses and from github.token.
+# Neither value is written to stdout, stderr, or the comment list.
+SUPPLIED_TOKEN = "TM_SUPPLIED_TOKEN"
+DEFAULT_WORKFLOW_TOKEN = "TM_DEFAULT_WORKFLOW_TOKEN"
 
 
 def valid_owner(login):
     return isinstance(login, str) and OWNER.fullmatch(login) is not None
 
 
-def resolve_owner(login, actions):
+def is_default_workflow_token(supplied, default):
+    """True when the supplied token is the workflow's automatic token.
+
+    Both values must be present. Two empty strings compare equal, and that
+    is not identification. A custom token that fails `gh api user` stays
+    unidentified.
+    """
+    if not isinstance(supplied, str) or not isinstance(default, str):
+        return False
+    if supplied == "" or default == "":
+        return False
+    return hmac.compare_digest(supplied, default)
+
+
+def resolve_owner(login, supplied_token, default_token):
     """Return the account the token may edit, or None when that is unknown.
 
-    An empty login is what `gh api user` returns for the default
-    GITHUB_TOKEN, which always comments as github-actions[bot]. A login that
-    is present but not a GitHub login is not guessed, even inside Actions.
+    A login that `gh api user` returned is used as itself. The
+    github-actions[bot] account is used only when that lookup is empty and
+    the supplied token is the default workflow token. A present login that
+    is not a GitHub login is not guessed.
     """
     if valid_owner(login):
         return login
-    if login in ("", None) and actions:
+    if login in ("", None) and is_default_workflow_token(supplied_token, default_token):
         return ACTIONS_BOT
     return None
 
@@ -87,10 +108,15 @@ def select_owned_comment(comments, owner):
 def main(argv):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--login", default="")
-    parser.add_argument("--actions", choices=("0", "1"), required=True)
     parser.add_argument("--comments", required=True)
     args = parser.parse_args(argv)
-    owner = resolve_owner(args.login, args.actions == "1")
+    # The action passes the two tokens in the environment. They are compared
+    # and then dropped. This script never prints them.
+    owner = resolve_owner(
+        args.login,
+        os.environ.get(SUPPLIED_TOKEN, ""),
+        os.environ.get(DEFAULT_WORKFLOW_TOKEN, ""),
+    )
     if owner is None:
         return 2
     with open(args.comments, encoding="utf-8") as handle:

@@ -131,7 +131,7 @@ Add `.github/workflows/tracemark.yml` to any repository:
             with:
               fail-on: blocker
 
-The action downloads the release binary and checks its SHA-256. It posts one comment and updates that comment on each push, and writes the review to the job summary. Pull requests from forks get a read-only token, so they get the job summary but no comment. Linux, macOS and Windows runners work.
+The action downloads the release binary and checks its SHA-256. It posts one comment and updates that comment on each push, and writes the review to the job summary. It updates a comment only when that comment was written by the account the token authenticates as. When the token is the workflow's automatic token and GitHub returns no login, that account is `github-actions[bot]`. A custom token keeps the login GitHub returns for it. When that lookup fails or the login is not a GitHub login, the action leaves every comment unchanged. Choosing the comment needs Python 3 (`python3` or `python`) on the runner. If Python is missing, the action leaves comments unchanged. The ownership tests in `crates/tracemark-cli/tests/comment_owner.rs` run this same selector, so `cargo test` needs Python 3 as well. Pull requests from forks get a read-only token, so they get the job summary but no comment. Linux, macOS and Windows runners work.
 
 ## Use from AI coding agents (MCP)
 

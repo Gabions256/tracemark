@@ -90,12 +90,19 @@ runs:
         GH_TOKEN: ${{ inputs.token }}
         PR: ${{ github.event.pull_request.number }}
         ACTION_PATH: ${{ github.action_path }}
+        # Compared by the selector and never printed. Equal non-empty values
+        # mean this step's token is the workflow's automatic token.
+        TM_SUPPLIED_TOKEN: ${{ inputs.token }}
+        TM_DEFAULT_WORKFLOW_TOKEN: ${{ github.token }}
       run: |
         marker='<!-- tracemark-review -->'
         body="$RUNNER_TEMP/tracemark-comment.md"
         { echo "$marker"; cat "$RUNNER_TEMP/tracemark-review.md"; } > "$body"
         # The marker alone is not ownership. A participant can post the same
         # marker, and editing that comment would show the review under their name.
+        # Python 3 selects the comment. Without python3 or python, no comment
+        # is posted or changed. The same interpreter is required for the
+        # ownership tests in crates/tracemark-cli/tests/comment_owner.rs.
         if command -v python3 >/dev/null 2>&1; then py=python3
         elif command -v python >/dev/null 2>&1; then py=python
         else
@@ -104,7 +111,6 @@ runs:
         fi
         login=$(gh api user --jq .login 2>/dev/null || true)
         login=$(printf '%s' "$login" | tr -d '\r\n')
-        if [ "${GITHUB_ACTIONS:-}" = "true" ]; then actions=1; else actions=0; fi
         comments="$RUNNER_TEMP/tracemark-comments.json"
         # Listing failed: we cannot tell which comments are ours, so we change none.
         gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --paginate > "$comments" || {
@@ -113,7 +119,7 @@ runs:
         }
         set +e
         id=$("$py" "$ACTION_PATH/action/select_review_comment.py" \
-          --login "$login" --actions "$actions" --comments "$comments")
+          --login "$login" --comments "$comments")
         code=$?
         set -e
         if [ "$code" -eq 2 ]; then

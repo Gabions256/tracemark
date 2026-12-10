@@ -234,7 +234,7 @@ Pull request #22 is merged. Pull request #21 stays open on `fix-0.6.0-validation
 Kept from #21:
 
 - Windows `CREATE_NO_WINDOW` (`0x08000000`) on the git command in `changes.rs`. It stops a console window in the desktop app. It does not change analysis.
-- The review Action updates only a comment written by the account the token may act as. `github-actions[bot]` is used when `gh api user` returns no login inside Actions. An empty or invalid login outside that case does not update or create a comment. Another participant's comment that starts with the same marker is left in place.
+- The review Action updates only a comment written by the account the token may act as. A login from `gh api user` is that account. `github-actions[bot]` is used only when the lookup is empty and the supplied token equals the workflow's automatic token. A custom token with an empty or invalid login does not update or create a comment. Another participant's comment that starts with the same marker is left in place. The selector is Python 3, which the runner and the ownership tests both need.
 - `description` and `repository` on `tracemark-domain`, `tracemark-parser` and `tracemark-index`.
 - The four reports under `docs/reports/`, with a note that they describe 0.5.0.
 - The JSX limit, which is still true: `<Card />` is not a call. `review` still does not check imports.
