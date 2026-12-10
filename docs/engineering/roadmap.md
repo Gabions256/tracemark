@@ -194,7 +194,7 @@ Starting point for this pass: `8fa5ef03263f360b86f588ce2d8786cecc0bc8f8`. The pa
 
 **Races that stay open**
 
-A freshness check and the query after it are two steps. A write in between is not seen. A scan reads each file once, so a write to a file not yet read, or already read, waits for the next scan. An ignore-file edit is seen on the next check. Recovery no longer treats a 30-second-old lock as a dead process: the operating system releases the lock when the process exits, and a held lock is not taken. A symlink swapped in after the check and before SQLite opens the file is not closed. Deleting a finished recovery lock checks the file identity and then deletes by name, and those two steps are not atomic. Advisory locks on some network filesystems do not exclude other machines. This is not absolute filesystem isolation.
+A freshness check and the query after it are two steps. A write in between is not seen. A scan reads each file once, so a write to a file not yet read, or already read, waits for the next scan. An ignore-file edit is seen on the next check. Recovery no longer treats a 30-second-old lock as a dead process: the operating system releases the lock when the process exits, and a held lock is not taken. A symlink swapped in after the check and before SQLite opens the file is not closed. Deleting a finished recovery lock checks the file identity and then deletes by name, and those two steps are not atomic. On Windows both recovery opens can fail while the other process still has `index.db` open. The damaged file is left in place and the next open replaces it. A file that is already gone at the delete is not an error. Advisory locks on some network filesystems do not exclude other machines. This is not absolute filesystem isolation.
 
 ### Final foundation acceptance
 
@@ -208,15 +208,13 @@ No new dependency. Milestone B has not been started. Pull request #21 is not mer
 
 **Checked on this machine**
 
-Linux, 10 December 2026 (Africa/Kampala). rustc 1.99.1 from `rust-toolchain.toml`, and rustc 1.90.0 for the floor.
+Windows, 10 December 2026 (Africa/Kampala). rustc 1.99.1 and rustc 1.90.0, both host `x86_64-pc-windows-gnu`. The MSVC linker is not installed, so the GNU toolchain is what this machine can run.
 
 - `cargo fmt --all --check` passed.
-- `cargo clippy --workspace --all-targets --locked -- -D warnings` passed.
-- `cargo test --workspace --locked` passed.
-- `cargo +1.90 check --workspace --all-targets --locked` and `cargo +1.90 test --workspace --locked` passed.
-- `cargo deny check advisories bans licenses sources` with cargo-deny 0.20.2 (the version in the pinned GitHub Action) passed for the root lock and for `desktop/Cargo.toml`. No advisory id was added to an ignore list.
-- `RUSTDOCFLAGS=-D warnings cargo doc --workspace --no-deps --locked` passed.
-- In `desktop/`, `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings` and `cargo build --locked` passed on Linux after `cargo tauri icon` (tauri-cli 2.12.5). WebKitGTK 2.52.6 headers were present. The debug window started and the folder dialog opened. A typed path listed the sample directory. The Open button was not activated by the automated click, so the indexed view and the incomplete-path warning were not seen in the window. The installer was not built. Windows and macOS builds are CI. The MCP check is the local JSON-RPC test; Claude Code and Codex were not connected.
+- `cargo clippy --workspace --all-targets --locked -- -D warnings` passed on 1.99.1.
+- `cargo test --workspace --locked` passed on 1.99.1 (89 tests) and on 1.90.0 (89 tests). Tests behind `cfg(unix)` did not run. The recovery race test was repeated: five times on 1.99.1 and three times on 1.90.0, and it passed inside both full runs.
+- `cargo deny check advisories bans licenses sources` with cargo-deny 0.20.2 passed for the root lock and for `desktop/Cargo.toml`. The lockfiles were not changed. No advisory id was added to an ignore list.
+- Linux and macOS tests, rustdoc, and the desktop installers are the GitHub Actions jobs for this commit. The interactive desktop window, Claude Code and Codex were not exercised on this machine.
 
 **Not a Milestone B report**
 

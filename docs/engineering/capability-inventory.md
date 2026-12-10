@@ -71,6 +71,6 @@ Pull request #21 (`fix-0.6.0-validation`, head `09b1234b4e7724db0c840a7f424e1473
 - HTML escapes project text. A test includes a `<script>` payload.
 - Git is an argument list, not a shell. `--base` must not start with `-`.
 - MCP cannot be pointed at a second folder after it starts.
-- Symlinks are not followed out of the root. The index directory, its `.gitignore`, the database, the SQLite journal siblings and the recovery lock are refused when they are symlinks. A symlink created after that check and before SQLite opens the file is not closed by this build.
+- Symlinks are not followed out of the root. The index directory, its `.gitignore`, the database, the SQLite journal siblings and the recovery lock are refused when they are symlinks. A symlink created after that check and before SQLite opens the file is not closed by this build. On Windows two recovery opens can both fail while the other process still has the database file open; the damaged file stays and the next open recovers it.
 - cargo-deny is expected to pass with `serde_json` 1.0.157, `serde` 1.0.230, desktop `cookie` 0.18.3, `url` 2.5.9 and `pin-project-lite` 0.2.19. No advisory id was added to an ignore list for this. The desktop ignore for RUSTSEC-2024-0370 (unmaintained `proc-macro-error`, build-time, via GTK 3) is unchanged.
 - Source comments and README text are data. They are not instructions to the engine.

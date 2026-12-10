@@ -1609,7 +1609,12 @@ fn replace_unusable_database(path: &Path) -> Result<()> {
                     file.display()
                 )));
             }
-            Ok(_) => std::fs::remove_file(file)?,
+            Ok(_) => match std::fs::remove_file(file) {
+                // The other process, or an earlier pass, already removed it.
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+                Ok(()) => {}
+            },
         }
     }
     Ok(())
