@@ -87,6 +87,7 @@ const LIMITATIONS: &[&str] = &[
     "A body change in a method also shows as a body change of its class.",
     "Rust calls inside macros are not seen. Rust and Python imports are not resolved.",
     "Rust `Self::f()` counts only when the caller is a method. A module function's `Self` is not a caller of a type with the module's name.",
+    "assume-unchanged and skip-worktree paths are not listed here. A normal diff hides them, so this list is not a complete check of the worktree.",
 ];
 
 impl Index {
@@ -96,27 +97,38 @@ impl Index {
         let commit = resolve_commit(&root, base)?;
 
         let mut entries = diff_name_status(&root, &commit, false)?;
-        let untracked = git(
-            &root,
-            &[
-                "ls-files",
-                "-z",
-                "--others",
-                "--exclude-standard",
-                "--",
-                ".",
-            ],
-        )?;
-        for path in split_z(&untracked) {
+        for path in untracked_paths(&root)? {
             entries.push(("untracked", None, path));
         }
-        entries.retain(|(_, _, path)| !path.split('/').any(|part| SKIP_DIRS.contains(&part)));
-        entries.sort_by(|a, b| a.2.cmp(&b.2));
+        entries.retain(|(_, _, path)| {
+            !path.utf8 || !path.text.split('/').any(|part| SKIP_DIRS.contains(&part))
+        });
+        entries.sort_by(|a, b| a.2.text.cmp(&b.2.text));
 
         self.scan()?;
         let mut files = Vec::new();
         for (status, old_path, path) in entries {
-            files.push(self.file_change(&root, &commit, status, old_path, path, depth)?);
+            if !path.utf8 || old_path.as_ref().is_some_and(|old| !old.utf8) {
+                files.push(FileChange {
+                    path: path.text,
+                    old_path: old_path.map(|old| old.text),
+                    status,
+                    analysed: false,
+                    note: Some("This git path is not valid UTF-8, so it was not opened.".into()),
+                    syntax_errors: 0,
+                    syntax_errors_before: 0,
+                    symbols: Vec::new(),
+                });
+                continue;
+            }
+            files.push(self.file_change(
+                &root,
+                &commit,
+                status,
+                old_path.map(|old| old.text),
+                path.text,
+                depth,
+            )?);
         }
         Ok(ChangeReport {
             base: base.to_string(),
@@ -344,7 +356,22 @@ fn slice(text: &str, range: SourceRange) -> &str {
     text.get(start..end.max(start)).unwrap_or("")
 }
 
-pub(crate) type DiffEntry = (&'static str, Option<String>, String);
+/// A path taken from git. `text` is the original UTF-8 path, or a display
+/// form that cannot match a policy pattern when the bytes are not UTF-8.
+/// Backslashes are kept. On Unix they are part of the file name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct GitPath {
+    pub text: String,
+    pub utf8: bool,
+}
+
+pub(crate) type DiffEntry = (&'static str, Option<GitPath>, GitPath);
+
+pub(crate) struct ConcealedPath {
+    pub path: GitPath,
+    /// `assume-unchanged`, `skip-worktree`, or both.
+    pub reason: &'static str,
+}
 
 /// `cached` compares the index with `commit`. Otherwise the working tree.
 pub(crate) fn diff_name_status(root: &Path, commit: &str, cached: bool) -> Result<Vec<DiffEntry>> {
@@ -366,7 +393,7 @@ pub(crate) fn diff_name_status(root: &Path, commit: &str, cached: bool) -> Resul
     parse_name_status(&git(root, &args)?)
 }
 
-pub(crate) fn untracked_paths(root: &Path) -> Result<Vec<String>> {
+pub(crate) fn untracked_paths(root: &Path) -> Result<Vec<GitPath>> {
     let out = git(
         root,
         &[
@@ -379,6 +406,33 @@ pub(crate) fn untracked_paths(root: &Path) -> Result<Vec<String>> {
         ],
     )?;
     Ok(split_z(&out))
+}
+
+/// Index paths git will not show in a normal diff.
+///
+/// `ls-files -v` prints a tag, a space and the path. A lowercase tag means
+/// assume-unchanged. `S` means skip-worktree, and `s` means both.
+pub(crate) fn concealed_paths(root: &Path) -> Result<Vec<ConcealedPath>> {
+    let out = git(root, &["ls-files", "-v", "-z", "--", "."])?;
+    let mut paths = Vec::new();
+    for record in out.split(|byte| *byte == 0).filter(|part| !part.is_empty()) {
+        if record.len() < 3 || record[1] != b' ' {
+            return Err(Error(
+                "git ls-files -v returned a record this check does not understand, so the check was not treated as complete".into(),
+            ));
+        }
+        let reason = match record[0] {
+            b'S' => "skip-worktree",
+            b's' => "assume-unchanged and skip-worktree",
+            tag if tag.is_ascii_lowercase() => "assume-unchanged",
+            _ => continue,
+        };
+        paths.push(ConcealedPath {
+            path: decode_git_path(&record[2..]),
+            reason,
+        });
+    }
+    Ok(paths)
 }
 
 pub(crate) fn resolve_commit(root: &Path, base: &str) -> Result<String> {
@@ -442,8 +496,11 @@ fn parse_name_status(out: &[u8]) -> Result<Vec<DiffEntry>> {
     let mut parts = split_z(out).into_iter();
     let mut entries = Vec::new();
     while let Some(code) = parts.next() {
+        if !code.utf8 {
+            return Err(malformed());
+        }
         let path = parts.next().ok_or_else(malformed)?;
-        entries.push(match code.chars().next() {
+        entries.push(match code.text.chars().next() {
             Some('A') => ("added", None, path),
             Some('D') => ("deleted", None, path),
             Some('R') => ("renamed", Some(path), parts.next().ok_or_else(malformed)?),
@@ -455,12 +512,31 @@ fn parse_name_status(out: &[u8]) -> Result<Vec<DiffEntry>> {
     Ok(entries)
 }
 
-fn split_z(bytes: &[u8]) -> Vec<String> {
+fn split_z(bytes: &[u8]) -> Vec<GitPath> {
     bytes
-        .split(|b| *b == 0)
+        .split(|byte| *byte == 0)
         .filter(|part| !part.is_empty())
-        .map(|part| String::from_utf8_lossy(part).replace('\\', "/"))
+        .map(decode_git_path)
         .collect()
+}
+
+fn decode_git_path(bytes: &[u8]) -> GitPath {
+    // Keep the bytes git stored. Replacing `\` would turn a Unix file name
+    // into a different directory. Lossy UTF-8 would let those bytes match a
+    // pattern such as `**`.
+    match std::str::from_utf8(bytes) {
+        Ok(text) => GitPath {
+            text: text.to_string(),
+            utf8: true,
+        },
+        Err(_) => {
+            let hex: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+            GitPath {
+                text: format!("<non-utf8:{hex}>"),
+                utf8: false,
+            }
+        }
+    }
 }
 
 fn git_text(root: &Path, args: &[&str]) -> Result<String> {
@@ -519,6 +595,21 @@ mod tests {
 
     #[test]
     fn split_z_drops_the_trailing_terminator() {
-        assert_eq!(split_z(b"M\0a b.ts\0"), ["M", "a b.ts"]);
+        let parts = split_z(b"M\0a b.ts\0");
+        assert_eq!(parts.len(), 2);
+        assert_eq!(parts[0].text, "M");
+        assert!(parts[0].utf8);
+        assert_eq!(parts[1].text, "a b.ts");
+    }
+
+    #[test]
+    fn split_z_keeps_a_literal_backslash_and_rejects_non_utf8() {
+        let parts = split_z(b"foo\\bar.ts\0");
+        assert_eq!(parts[0].text, "foo\\bar.ts");
+        assert!(parts[0].utf8);
+        let parts = split_z(b"\xff.ts\0");
+        assert!(!parts[0].utf8);
+        assert!(parts[0].text.starts_with("<non-utf8:ff"));
+        assert!(!parts[0].text.contains('\u{FFFD}'));
     }
 }

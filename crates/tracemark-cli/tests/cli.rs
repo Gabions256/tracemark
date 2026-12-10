@@ -574,6 +574,8 @@ fn guard_warn_exits_zero_enforce_exits_three_and_json_names_the_evidence() {
     let report: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
     assert_eq!(report["trusted_policy"], true);
     assert_eq!(report["blocked"], false);
+    assert_eq!(report["baseline_trust"], "discovered");
+    assert_eq!(report["enforcement_applied"], false);
     assert_eq!(report["findings"][0]["evidence"], "StaticAnalysis");
     assert!(report["findings"]
         .as_array()
@@ -613,18 +615,50 @@ fn guard_warn_exits_zero_enforce_exits_three_and_json_names_the_evidence() {
         "export function login() { return 2; }\n",
     )
     .unwrap();
-    let enforced = Command::new(env!("CARGO_BIN_EXE_tracemark"))
+    let discovered = Command::new(env!("CARGO_BIN_EXE_tracemark"))
         .args(["guard", "--project"])
         .arg(&root)
         .output()
         .unwrap();
     assert_eq!(
-        enforced.status.code(),
+        discovered.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&discovered.stderr)
+    );
+    let text = String::from_utf8_lossy(&discovered.stdout);
+    assert!(text.contains("protected-path"), "{text}");
+    assert!(text.contains("discovered"), "{text}");
+    assert!(text.contains("enforcement not applied"), "{text}");
+    let sha = Command::new("git")
+        .arg("-C")
+        .arg(&root)
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .unwrap();
+    let sha = String::from_utf8(sha.stdout).unwrap();
+    let sha = sha.trim();
+    let pinned = Command::new(env!("CARGO_BIN_EXE_tracemark"))
+        .args(["guard", "--json", "--base", sha, "--project"])
+        .arg(&root)
+        .output()
+        .unwrap();
+    assert_eq!(
+        pinned.status.code(),
         Some(3),
         "{}",
-        String::from_utf8_lossy(&enforced.stderr)
+        String::from_utf8_lossy(&pinned.stderr)
     );
-    assert!(String::from_utf8_lossy(&enforced.stdout).contains("protected-path"));
+    let pinned: serde_json::Value = serde_json::from_slice(&pinned.stdout).unwrap();
+    assert_eq!(pinned["baseline_trust"], "pinned");
+    assert_eq!(pinned["enforcement_applied"], true);
+    assert_eq!(pinned["blocked"], true);
+    let supplied = Command::new(env!("CARGO_BIN_EXE_tracemark"))
+        .args(["guard", "--base", "HEAD", "--project"])
+        .arg(&root)
+        .output()
+        .unwrap();
+    assert_eq!(supplied.status.code(), Some(3));
 }
 
 #[test]

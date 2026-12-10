@@ -45,7 +45,7 @@ Statuses:
 
 | Capability | Status | Why it waits |
 | --- | --- | --- |
-| Change guard (allowed and protected paths) | Verified | `tracemark guard`, also applied by `review`, the desktop review screen and `tracemark_guard`. Rules come from `.tracemark/policy.toml` at the baseline commit. A working-tree edit is not applied. Protected paths beat allows and exclusions. Enforcement is opt-in and is not a correctness claim. |
+| Change guard (allowed and protected paths) | Verified | `tracemark guard`, also applied by `review`, the desktop review screen and `tracemark_guard`. Rules come from `.tracemark/policy.toml` at the baseline commit. A working-tree edit is not applied. Protected paths beat allows and exclusions. A discovered baseline is not owner approval, and enforce is not applied to it. A pinned or supplied `--base` can enforce. Enforcement is not a correctness claim, and the check is not a filesystem sandbox. |
 | Architecture guard (import rules) | Missing | Same. A rule that presentation must not import a database needs a policy format and tests. |
 | Test recommendations beyond `no-test-calls` | Partial | The info rule is a filename and name heuristic. It is not coverage, and it does not rank tests. |
 | Authorised test execution | Missing | Must not run because an agent asked for analysis. Needs an explicit permission model. |

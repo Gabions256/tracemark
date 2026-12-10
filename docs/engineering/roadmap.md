@@ -254,9 +254,9 @@ On this branch. The policy file is `.tracemark/policy.toml`, parsed in `tracemar
 
 1. Invalid or unsupported policy is an error before any finding. When the baseline has no policy, the output says nothing was authorised. That is a warning, not a pass.
 2. The policy names allowed paths, protected paths, exclusions and explicit exceptions. A rename is evaluated on both paths. A protected path is not bypassed by an exclusion or by an allowed-path rule. Only an explicit exception in the trusted policy may override protection, and the policy file itself cannot be excepted. The same pattern text cannot be both allowed and protected.
-3. With no `--base`, the committed policy's `baseline` selects the commit (default `HEAD`). The rules are the policy at that commit. A working-tree edit is a finding and is not applied. `--base` uses the policy at the commit you name and does not follow a different recorded name.
-4. `mode = "warn"` is the default and exits 0. `mode = "enforce"` exits 3 when a violation exists. That is not a claim that an in-scope change is correct.
-5. `review`, the desktop review screen and `tracemark_guard` use the same decision.
+3. With no `--base`, the baseline is discovered from the committed policy (`baseline`, or `HEAD`). That discovery is not independent owner approval. A working-tree edit is a finding and is not applied. `--base` uses the policy at the commit you name and does not follow a different recorded name. The full commit id is `pinned`. Any other name is `supplied`.
+4. `mode = "warn"` is the default and exits 0. `mode = "enforce"` exits 3 when a violation exists and the baseline was pinned or supplied. A discovered baseline lists the findings and does not exit 3. That is not a claim that an in-scope change is correct. A policy file in Git does not prove a person approved it.
+5. `review`, the desktop review screen and `tracemark_guard` use the same decision. Architecture guard is the next block. It is not part of this change.
 
 **B2 — Architecture guard**
 

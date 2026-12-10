@@ -122,7 +122,7 @@ It is structure only. Tracemark does not run, build or test the code, and no AI 
 
 `tracemark guard` compares the working tree with a policy file, `.tracemark/policy.toml`. The policy that counts is the copy committed at the baseline, not the copy in the working tree. An edit that widens `allowed`, drops `protected`, or adds an `exceptions` entry does not authorise itself.
 
-With no `--base`, the committed policy's `baseline` field chooses the commit (default `HEAD` when the field is absent). `--base <commit>` uses that commit and does not follow a different name written in the file. A baseline that is not an ancestor of `HEAD`, or whose own policy does not confirm that name, is an error. The check refuses it instead of using a newer policy.
+With no `--base`, the baseline is discovered from the committed policy's `baseline` field (or `HEAD` when the field is absent). That discovery is not independent owner approval. A policy file in Git does not prove a person approved it, and a commit id does not prove who created it. An agent can commit a protected edit, a weaker policy, or a new baseline, and a discovered check against the new tip does not see those commits. `--base <commit>` uses that commit and does not follow a different name written in the file. Pass the full commit id to pin it. A name such as `HEAD` or `HEAD^1` is the caller's comparison: enforcement can apply, and the name is not itself a pin. A baseline that is not an ancestor of `HEAD`, or whose own policy does not confirm that name, is an error. The check refuses it instead of using a newer policy.
 
 ```toml
 version = 1
@@ -134,15 +134,15 @@ exclude = ["dist/**"]
 exceptions = ["src/auth/README.md"]
 ```
 
-This build reads version 1 only. `mode` is `warn` (the default) or `enforce`. Warn prints findings and exits 0. Enforce exits 3 when there is a violation. That exit means the policy was not satisfied. It does not mean an in-scope change is correct.
+This build reads version 1 only. `mode` is `warn` (the default) or `enforce`. Warn prints findings and exits 0. Enforce exits 3 when there is a violation and the baseline was pinned or supplied. A discovered baseline still lists the findings and does not exit 3. That exit means the policy was not satisfied. It does not mean an in-scope change is correct.
 
 Patterns use `/`. `*` matches inside one path segment. `**` matches any number of segments, including none, so `src/**` also matches a file whose path is exactly `src`. A trailing `/` matches that directory and everything under it. The same pattern text cannot appear in more than one of `allowed`, `protected` and `exclude`. A protected path is still reported when a broader allow or exclusion also matches it. Only `exceptions` can override protection, and an exception that matches `.tracemark/policy.toml` is rejected. Patterns are case-sensitive.
 
-A rename is judged on the old path and the new path. Added, modified, deleted, renamed, copied, staged and untracked files are all listed. Gitignored untracked files other than the policy file are not listed. The index database and `.tracemark/.gitignore` are not evaluated.
+A rename is judged on the old path and the new path. Two renames that share a destination and differ in source are both kept. Added, modified, deleted, renamed, copied, staged and untracked files are all listed. Patterns use `/`. On Windows, `\` is a separator. Elsewhere a backslash is part of the file name and is not turned into a directory. A path that is not valid UTF-8, or that contains a control character, is not treated as allowed. Gitignored untracked files other than the policy file are not listed. Untracked copies of the exact generated files `.tracemark/index.db` (and its journal, wal, shm and recovery lock) and `.tracemark/.gitignore` are omitted, unless a protected pattern matches them. A tracked change to those paths is reported. A nested file that only shares one of those names is not omitted. Git can hide a tracked file from the normal diff with assume-unchanged or skip-worktree. Those paths are reported as an incomplete check, not as a pass. This is not a filesystem sandbox or a complete activity monitor.
 
 A missing policy is a warning: nothing was authorised, and the command does not pretend the check passed. A malformed or unsupported policy at the baseline is an error, before any finding. A malformed policy that exists only in the working tree, with no baseline policy, is also an error. It is not treated as "no policy".
 
-`--json` prints the files, the findings, the matched pattern, and the evidence class `StaticAnalysis`. The text output says the same limits.
+`--json` prints the files, the findings, the matched pattern, `baseline_trust` (`pinned`, `supplied` or `discovered`), `enforcement_applied`, and the evidence class `StaticAnalysis`. The text output says the same limits.
 
 ### On every pull request
 
@@ -243,7 +243,7 @@ All adapters are syntax-only (Tree-sitter). None type-checks or runs code.
 - Symbol ids change when a file is moved or a symbol is renamed. They survive edits inside the file.
 - Winget manifests are in the repository but not submitted. No crates.io package yet ([packaging](packaging/README.md)). Binaries are not code-signed, and there is no Linux ARM or Windows ARM build.
 - No AI explanations. Nothing records runtime behaviour, test results or coverage. `no-test-calls` only notices a direct call by name from a test file.
-- Change guard does not check imports, and it does not decide whether an in-scope edit is correct. Architecture rules are not configurable yet. A policy committed on the branch you are checking is trusted when that commit is the baseline; pass `--base` to judge those commits against an earlier ref. Patterns are case-sensitive, so on a case-insensitive filesystem two names that differ only by case can be different patterns. Gitignored untracked files, other than the policy file, are not listed.
+- Change guard does not check imports, and it does not decide whether an in-scope edit is correct. Architecture rules are not configurable yet. A discovered baseline is not owner approval. Pass `--base` with the commit the owner authorised to judge commits that may have moved the branch, the policy, or the recorded baseline. A commit id still does not prove who created it. Patterns are case-sensitive, so on a case-insensitive filesystem two names that differ only by case can be different patterns. Gitignored untracked files, other than the policy file, are not listed. assume-unchanged and skip-worktree paths are an incomplete check. Change guard is not a filesystem sandbox.
 
 Where the work stands, and what comes next, is in [docs/engineering/roadmap.md](docs/engineering/roadmap.md).
 

@@ -25,7 +25,8 @@ path is the indexed owner of a project symbol. Self::f() is linked only from a m
 <Card /> is not a call. Tools rescan \
 changed files before answering. A second text block starting with \"Incomplete:\" means some paths \
 could not be read. tracemark_guard decides allowed, protected, excluded and exception paths from the \
-policy committed at the baseline, never from an uncommitted policy edit. A path inside the allowed \
+policy committed at the baseline, never from an uncommitted policy edit. Omitting the baseline discovers \
+it from the repository. That is not independent owner approval, and enforce is not applied. A path inside the allowed \
 scope is not proof the change is correct. Nothing is run, built or tested, and no code leaves this machine.";
 
 pub fn serve(index: &mut Index) -> tracemark_index::Result<()> {
@@ -145,8 +146,8 @@ fn tools() -> Value {
         },
         {
             "name": "tracemark_guard",
-            "description": "Compare the working tree with the trusted change-guard policy. Allowed, protected, excluded and exception paths come from the policy at the baseline commit, never from an uncommitted edit of that file. Omit base to use the baseline the committed policy names. An in-scope path is not proof the change is correct. Does not run or test code.",
-            "inputSchema": { "type": "object", "properties": { "base": { "type": "string", "description": "Git commit whose policy is trusted. Omit to use the baseline named by the committed policy, or HEAD when that file names none." } } },
+            "description": "Compare the working tree with the trusted change-guard policy. Allowed, protected, excluded and exception paths come from the policy at the baseline commit, never from an uncommitted edit of that file. Omit base only for a convenience check: that discovered baseline is not independent owner approval, and enforce is not applied. Pass base as the full commit id to pin it. This tool cannot edit the policy or grant exceptions. An in-scope path is not proof the change is correct. Does not run or test code.",
+            "inputSchema": { "type": "object", "properties": { "base": { "type": "string", "description": "Git commit whose policy is trusted. Pass the full commit id to pin it. Omit only for a discovered baseline, which is not independent owner approval and does not enforce." } } },
             "annotations": read_only,
         },
     ])

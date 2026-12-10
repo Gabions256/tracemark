@@ -12,7 +12,10 @@ use std::path::Path;
 use serde::Serialize;
 use tracemark_domain::Evidence;
 
-use crate::changes::{diff_name_status, git_blob, is_ancestor, resolve_commit, untracked_paths};
+use crate::changes::{
+    concealed_paths, diff_name_status, git_blob, is_ancestor, resolve_commit, untracked_paths,
+    GitPath,
+};
 use crate::policy::{self, Class, Mode, Policy, POLICY_PATH};
 use crate::{Error, Index, Result, Severity};
 
@@ -38,7 +41,7 @@ impl GuardMode {
 pub struct GuardFile {
     pub path: String,
     pub old_path: Option<String>,
-    /// `added`, `modified`, `deleted`, `renamed`, `copied` or `untracked`.
+    /// `added`, `modified`, `deleted`, `renamed`, `copied`, `untracked` or `concealed`.
     pub status: &'static str,
     /// True when the index differs from the baseline for this path.
     pub staged: bool,
@@ -67,6 +70,13 @@ pub struct GuardReport {
     /// `argument` when `--base` was set, `policy` when the committed policy
     /// named the commit, `default` when that commit is HEAD.
     pub baseline_source: &'static str,
+    /// `pinned` when `--base` is the full commit id, `supplied` when the
+    /// caller passed another name, `discovered` when `--base` was omitted.
+    /// Discovered is not independent owner approval.
+    pub baseline_trust: &'static str,
+    /// True only when the trusted policy says `enforce` and the baseline was
+    /// not discovered. Findings are still listed when this is false.
+    pub enforcement_applied: bool,
     /// `baseline` inside the trusted policy, when the file sets one.
     pub recorded_baseline: Option<String>,
     pub policy_path: &'static str,
@@ -79,8 +89,8 @@ pub struct GuardReport {
     pub violations: usize,
     pub in_scope: usize,
     pub excluded: usize,
-    /// True only when the trusted policy sets `enforce` and a violation exists.
-    /// Enforcement is a failed check, not a statement that any file is correct.
+    /// True only when enforcement was applied and a violation exists.
+    /// A discovered baseline does not set this, even when the policy says enforce.
     pub blocked: bool,
     pub limitations: Vec<String>,
 }
@@ -88,14 +98,17 @@ pub struct GuardReport {
 pub(crate) const REVIEW_LIMITS: &[&str] = &[
     "Change guard reads the policy at the baseline commit. A working-tree edit of `.tracemark/policy.toml` is not the policy that was applied.",
     "A path inside the allowed scope is not proof the change is correct.",
+    "The comparison commit is the one this review was given. It is not proof of who committed the policy, and commits already inside it are not part of the comparison.",
 ];
 
 const LIMITATIONS: &[&str] = &[
     "Rules come from the policy file at the baseline commit. A working-tree edit of that file cannot authorise a change.",
     "A protected path is not overridden by an allowed path or an exclusion. Only an exception in the trusted policy can. The policy file itself cannot be excepted.",
-    "An in-scope change is not proof the change is correct. This check does not run, build or test the code.",
-    "Patterns are case-sensitive and use `/`. `**` matches any number of segments, including none. Gitignored untracked files other than the policy file are not listed. The index database and `.tracemark/.gitignore` are not evaluated.",
-    "A policy committed at the baseline is trusted. To judge commits that may have retargeted that baseline, pass --base explicitly.",
+    "An in-scope change is not proof the change is correct. This check does not run, build or test the code. It is not a filesystem sandbox or a complete activity monitor.",
+    "Patterns are case-sensitive and use `/`. `**` matches any number of segments, including none. On Windows, `\\` in a path is a separator. Elsewhere a backslash is part of the file name and is not a directory. A path that is not valid UTF-8, or that contains a control character, is not matched to an allowed pattern.",
+    "Untracked files at the exact paths `.tracemark/index.db`, `.tracemark/index.db-journal`, `.tracemark/index.db-wal`, `.tracemark/index.db-shm`, `.tracemark/index.db.recovering` and `.tracemark/.gitignore` are omitted, unless a protected pattern matches them. A tracked change to those paths is reported. A file that only shares one of those names is not omitted. Gitignored untracked files other than the policy file are not listed.",
+    "A policy file in Git does not prove a person approved it, and a commit id does not prove who created it. A baseline discovered from the repository, including one named by the committed policy, is not independent owner approval. When that discovered policy says enforce, the findings are listed and enforcement is not applied. Pass --base with the commit the owner authorised. A name such as HEAD is the caller's comparison, not a pin. Commits already inside the resolved commit are not part of this comparison.",
+    "Git can hide a tracked file from the normal diff with assume-unchanged or skip-worktree. Those paths are an incomplete check, not a pass. This check does not replace git.",
 ];
 
 struct Change {
@@ -103,12 +116,31 @@ struct Change {
     old_path: Option<String>,
     path: String,
     staged: bool,
+    utf8: bool,
+    old_utf8: bool,
+    concealed: Option<&'static str>,
+}
+
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct RowKey {
+    /// `0` is a diff row. `1` is a concealed index path, so it does not
+    /// replace a diff that shares the destination.
+    kind: u8,
+    old: Option<String>,
+    path: String,
+}
+
+struct Listed {
+    changes: BTreeMap<RowKey, Change>,
+    extra: Vec<String>,
 }
 
 struct Resolved {
     requested: String,
     commit: String,
     source: &'static str,
+    /// `pinned`, `supplied` or `discovered`.
+    trust: &'static str,
     policy: Option<Policy>,
     bytes: Option<Vec<u8>>,
     recorded_baseline: Option<String>,
@@ -117,8 +149,9 @@ struct Resolved {
 impl Index {
     /// Compare the working tree with the trusted policy.
     ///
-    /// `base` selects the commit. When it is `None`, the committed policy's
-    /// `baseline` is used, or `HEAD` when that file does not name one.
+    /// `base` selects the commit. When it is `None`, the baseline is discovered
+    /// from the policy at HEAD. That discovery is not independent owner
+    /// approval, and `enforce` is not applied.
     pub fn guard(&self, base: Option<&str>) -> Result<GuardReport> {
         evaluate(&self.root, base)
     }
@@ -128,13 +161,22 @@ impl GuardReport {
     /// One line for a person. It does not include project paths.
     pub fn summary(&self) -> String {
         if !self.trusted_policy {
-            return "no trusted policy at this baseline, so nothing was authorised. This is not a pass"
-                .to_string();
+            return format!(
+                "no trusted policy at this baseline, so nothing was authorised. This is not a pass. Baseline trust is {}",
+                self.baseline_trust
+            );
         }
+        let enforcement = if self.enforcement_applied {
+            "enforcement applied"
+        } else {
+            "enforcement not applied"
+        };
         format!(
-            "policy version {}, mode {}, {} violation(s), {} in-scope file(s). An in-scope path is not proof the change is correct",
+            "policy version {}, mode {}, baseline trust {}, {}, {} violation(s), {} in-scope file(s). An in-scope path is not proof the change is correct. A discovered baseline is not independent owner approval",
             self.version.unwrap_or(policy::POLICY_VERSION),
             self.mode.as_str(),
+            self.baseline_trust,
+            enforcement,
             self.violations,
             self.in_scope
         )
@@ -147,17 +189,42 @@ fn evaluate(root: &Path, base: Option<&str>) -> Result<GuardReport> {
     if resolved.policy.is_none() {
         refuse_malformed_untrusted(&disk, resolved.bytes.as_deref())?;
     }
-    let mut changes = list_changes(root, &resolved.commit)?;
-    let policy_note = overlay_policy(&mut changes, &resolved.bytes, &disk);
+    let mut listed = list_changes(root, &resolved.commit, resolved.policy.as_ref())?;
+    let extra = std::mem::take(&mut listed.extra);
+    let policy_note = overlay_policy(&mut listed.changes, &resolved.bytes, &disk);
     let policy = resolved.policy.as_ref();
+    let changes = &listed.changes;
     let mut files = Vec::new();
     let mut findings = Vec::new();
     for change in changes.values() {
-        let new_class = policy::judge(policy, &change.path);
+        if let Some(reason) = change.concealed {
+            findings.push(GuardFinding {
+                rule: "check-incomplete",
+                severity: Severity::High,
+                path: change.path.clone(),
+                old_path: None,
+                message: format!(
+                    "Git marks this path {reason}, so a normal diff does not show its contents. This check did not compare the file. It is not a complete verification and it is not an in-scope pass."
+                ),
+                evidence: Evidence::StaticAnalysis,
+                pattern: None,
+            });
+            files.push(GuardFile {
+                path: change.path.clone(),
+                old_path: None,
+                status: "concealed",
+                staged: false,
+                classification: "incomplete",
+                old_classification: None,
+                note: format!("Git marks this path {reason}. The contents were not compared."),
+            });
+            continue;
+        }
+        let new_class = class_for(policy, &change.path, change.utf8);
         let old_class = change
             .old_path
             .as_deref()
-            .map(|path| policy::judge(policy, path));
+            .map(|path| class_for(policy, path, change.old_utf8));
         let note = if change.path == POLICY_PATH || change.old_path.as_deref() == Some(POLICY_PATH)
         {
             policy_note.clone()
@@ -187,6 +254,11 @@ fn evaluate(root: &Path, base: Option<&str>) -> Result<GuardReport> {
             note: file_note(&new_class),
         });
     }
+    let mode = match policy.map(|item| item.mode) {
+        Some(Mode::Warn) => GuardMode::Warn,
+        Some(Mode::Enforce) => GuardMode::Enforce,
+        None => GuardMode::Unconfigured,
+    };
     if policy.is_none() {
         findings.push(GuardFinding {
             rule: "no-trusted-policy",
@@ -199,6 +271,17 @@ fn evaluate(root: &Path, base: Option<&str>) -> Result<GuardReport> {
             pattern: None,
         });
     }
+    if resolved.trust == "discovered" && mode == GuardMode::Enforce {
+        findings.push(GuardFinding {
+            rule: "baseline-unpinned",
+            severity: Severity::Info,
+            path: POLICY_PATH.to_string(),
+            old_path: None,
+            message: "Enforcement was not applied. The baseline was discovered from the repository, which is not independent owner approval. Pass --base with the commit the owner authorised. A commit id does not prove who created it.".into(),
+            evidence: Evidence::StaticAnalysis,
+            pattern: None,
+        });
+    }
     findings.sort_by(|a, b| {
         (b.severity, a.path.as_str(), a.rule).cmp(&(a.severity, b.path.as_str(), b.rule))
     });
@@ -206,7 +289,10 @@ fn evaluate(root: &Path, base: Option<&str>) -> Result<GuardReport> {
     let in_scope = changes
         .values()
         .filter(|change| {
-            matches!(policy::judge(policy, &change.path), Class::Allowed { .. })
+            change.concealed.is_none()
+                && change.utf8
+                && change.old_utf8
+                && matches!(policy::judge(policy, &change.path), Class::Allowed { .. })
                 && change
                     .old_path
                     .as_deref()
@@ -216,7 +302,10 @@ fn evaluate(root: &Path, base: Option<&str>) -> Result<GuardReport> {
     let excluded = changes
         .values()
         .filter(|change| {
-            matches!(policy::judge(policy, &change.path), Class::Excluded { .. })
+            change.concealed.is_none()
+                && change.utf8
+                && change.old_utf8
+                && matches!(policy::judge(policy, &change.path), Class::Excluded { .. })
                 && change.old_path.as_deref().is_none_or(|old| {
                     matches!(
                         policy::judge(policy, old),
@@ -225,12 +314,9 @@ fn evaluate(root: &Path, base: Option<&str>) -> Result<GuardReport> {
                 })
         })
         .count();
-    let mode = match policy.map(|item| item.mode) {
-        Some(Mode::Warn) => GuardMode::Warn,
-        Some(Mode::Enforce) => GuardMode::Enforce,
-        None => GuardMode::Unconfigured,
-    };
+    let enforcement_applied = mode == GuardMode::Enforce && resolved.trust != "discovered";
     let mut limitations: Vec<String> = LIMITATIONS.iter().map(|line| (*line).to_string()).collect();
+    limitations.extend(extra);
     if resolved.source == "argument" {
         if let Some(recorded) = &resolved.recorded_baseline {
             if recorded != &resolved.requested {
@@ -241,10 +327,23 @@ fn evaluate(root: &Path, base: Option<&str>) -> Result<GuardReport> {
             }
         }
     }
+    if resolved.trust == "supplied" {
+        limitations.push(format!(
+            "The caller supplied `{}`, which resolved to `{}`. That name is not an immutable commit id, and the id does not prove who created the policy.",
+            resolved.requested, resolved.commit
+        ));
+    } else if resolved.trust == "pinned" {
+        limitations.push(format!(
+            "The caller supplied commit `{}`. A commit id does not prove who created the policy.",
+            resolved.commit
+        ));
+    }
     Ok(GuardReport {
         base: resolved.requested,
         base_commit: resolved.commit,
         baseline_source: resolved.source,
+        baseline_trust: resolved.trust,
+        enforcement_applied,
         recorded_baseline: resolved.recorded_baseline,
         policy_path: POLICY_PATH,
         trusted_policy: policy.is_some(),
@@ -255,9 +354,18 @@ fn evaluate(root: &Path, base: Option<&str>) -> Result<GuardReport> {
         violations,
         in_scope,
         excluded,
-        blocked: mode == GuardMode::Enforce && violations > 0,
+        blocked: enforcement_applied && violations > 0,
         limitations,
     })
+}
+
+fn class_for(policy: Option<&Policy>, path: &str, utf8: bool) -> Class {
+    if !utf8 {
+        return Class::Unsafe {
+            collapsed_protected: None,
+        };
+    }
+    policy::judge(policy, path)
 }
 
 fn resolve(root: &Path, base: Option<&str>) -> Result<Resolved> {
@@ -265,10 +373,12 @@ fn resolve(root: &Path, base: Option<&str>) -> Result<Resolved> {
         let commit = resolve_commit(root, base)?;
         let (policy, bytes) = load_policy(root, &commit)?;
         let recorded_baseline = policy.as_ref().and_then(|item| item.baseline.clone());
+        let trust = if base == commit { "pinned" } else { "supplied" };
         return Ok(Resolved {
             requested: base.to_string(),
             commit,
             source: "argument",
+            trust,
             policy,
             bytes,
             recorded_baseline,
@@ -281,6 +391,7 @@ fn resolve(root: &Path, base: Option<&str>) -> Result<Resolved> {
             requested: "HEAD".to_string(),
             commit: head,
             source: "default",
+            trust: "discovered",
             policy: None,
             bytes: None,
             recorded_baseline: None,
@@ -291,6 +402,7 @@ fn resolve(root: &Path, base: Option<&str>) -> Result<Resolved> {
             requested: "HEAD".to_string(),
             commit: head,
             source: "default",
+            trust: "discovered",
             policy: Some(head_policy),
             bytes: head_bytes,
             recorded_baseline: None,
@@ -324,6 +436,7 @@ fn resolve(root: &Path, base: Option<&str>) -> Result<Resolved> {
         requested: recorded,
         commit,
         source: "policy",
+        trust: "discovered",
         recorded_baseline: policy.baseline.clone(),
         policy: Some(policy),
         bytes,
@@ -374,7 +487,7 @@ fn refuse_malformed_untrusted(disk: &Disk, baseline: Option<&[u8]>) -> Result<()
 }
 
 fn overlay_policy(
-    changes: &mut BTreeMap<String, Change>,
+    changes: &mut BTreeMap<RowKey, Change>,
     baseline: &Option<Vec<u8>>,
     disk: &Disk,
 ) -> String {
@@ -383,7 +496,10 @@ fn overlay_policy(
         Disk::File(bytes) => baseline.as_ref() != Some(bytes),
         Disk::NotAFile => true,
     };
-    if differs && !changes.contains_key(POLICY_PATH) {
+    let seen = changes
+        .values()
+        .any(|change| change.path == POLICY_PATH && change.concealed.is_none());
+    if differs && !seen {
         let (status, staged) = match disk {
             Disk::Absent => ("deleted", false),
             Disk::File(_) if baseline.is_none() => ("untracked", false),
@@ -391,12 +507,19 @@ fn overlay_policy(
             _ => ("modified", false),
         };
         changes.insert(
-            POLICY_PATH.to_string(),
+            RowKey {
+                kind: 0,
+                old: None,
+                path: POLICY_PATH.to_string(),
+            },
             Change {
                 status,
                 old_path: None,
                 path: POLICY_PATH.to_string(),
                 staged,
+                utf8: true,
+                old_utf8: true,
+                concealed: None,
             },
         );
     }
@@ -420,73 +543,133 @@ fn overlay_policy(
     }
 }
 
-fn list_changes(root: &Path, commit: &str) -> Result<BTreeMap<String, Change>> {
+fn list_changes(root: &Path, commit: &str, policy: Option<&Policy>) -> Result<Listed> {
     let mut rows = BTreeMap::new();
     for (status, old_path, path) in diff_name_status(root, commit, false)? {
-        if keep(&path, &old_path) {
-            rows.insert(
-                path.clone(),
-                Change {
-                    status,
-                    old_path,
-                    path,
-                    staged: false,
-                },
-            );
+        if skip_git(&path, &old_path) {
+            continue;
         }
+        let (key, change) = diff_change(status, old_path, path, false);
+        rows.insert(key, change);
     }
     for (status, old_path, path) in diff_name_status(root, commit, true)? {
-        if !keep(&path, &old_path) {
+        if skip_git(&path, &old_path) {
             continue;
         }
-        rows.entry(path.clone())
-            .and_modify(|row| {
-                row.staged = true;
-                if row.old_path.is_none() && old_path.is_some() {
-                    row.status = status;
-                    row.old_path = old_path.clone();
-                }
-            })
-            .or_insert(Change {
-                status,
-                old_path,
-                path,
-                staged: true,
-            });
+        let (key, change) = diff_change(status, old_path, path, true);
+        // The same source and destination from both diffs is one row.
+        // A different source that lands on the same destination stays.
+        rows.entry(key)
+            .and_modify(|row| row.staged = true)
+            .or_insert(change);
     }
     for path in untracked_paths(root)? {
-        if hidden(&path) {
+        if path.utf8 && is_git_metadata(&path.text) {
             continue;
         }
-        rows.entry(path.clone()).or_insert(Change {
+        if path.utf8 && generated_cache(&path.text) && !explicitly_protected(policy, &path.text) {
+            continue;
+        }
+        let key = RowKey {
+            kind: 0,
+            old: None,
+            path: path.text.clone(),
+        };
+        rows.entry(key).or_insert(Change {
             status: "untracked",
             old_path: None,
-            path,
+            path: path.text,
             staged: false,
+            utf8: path.utf8,
+            old_utf8: true,
+            concealed: None,
         });
     }
-    Ok(rows)
-}
-
-fn keep(path: &str, old: &Option<String>) -> bool {
-    !hidden(path) || old.as_ref().is_some_and(|old| !hidden(old))
-}
-
-fn hidden(path: &str) -> bool {
-    if path.split('/').any(|segment| segment == ".git") {
-        return true;
+    let mut extra = Vec::new();
+    let mut concealed = concealed_paths(root)?;
+    if concealed.len() > 50 {
+        concealed.truncate(50);
+        extra.push(
+            "The concealed-path list was cut short at 50. More assume-unchanged or skip-worktree paths exist than this check listed.".into(),
+        );
     }
-    let name = path.rsplit('/').next().unwrap_or(path);
-    path.starts_with(".tracemark/")
-        && matches!(
-            name,
-            "index.db"
-                | "index.db-journal"
-                | "index.db-wal"
-                | "index.db-shm"
-                | "index.db.recovering"
-                | ".gitignore"
-        )
+    for item in concealed {
+        if item.path.utf8 && is_git_metadata(&item.path.text) {
+            continue;
+        }
+        rows.insert(
+            RowKey {
+                kind: 1,
+                old: None,
+                path: item.path.text.clone(),
+            },
+            Change {
+                status: "concealed",
+                old_path: None,
+                path: item.path.text,
+                staged: false,
+                utf8: item.path.utf8,
+                old_utf8: true,
+                concealed: Some(item.reason),
+            },
+        );
+    }
+    Ok(Listed {
+        changes: rows,
+        extra,
+    })
+}
+
+fn diff_change(
+    status: &'static str,
+    old: Option<GitPath>,
+    path: GitPath,
+    staged: bool,
+) -> (RowKey, Change) {
+    let key = RowKey {
+        kind: 0,
+        old: old.as_ref().map(|item| item.text.clone()),
+        path: path.text.clone(),
+    };
+    let change = Change {
+        status,
+        old_utf8: old.as_ref().is_none_or(|item| item.utf8),
+        old_path: old.map(|item| item.text),
+        utf8: path.utf8,
+        path: path.text,
+        staged,
+        concealed: None,
+    };
+    (key, change)
+}
+
+fn skip_git(path: &GitPath, old: &Option<GitPath>) -> bool {
+    let meta = |item: &GitPath| item.utf8 && is_git_metadata(&item.text);
+    meta(path) || old.as_ref().is_some_and(meta)
+}
+
+fn is_git_metadata(path: &str) -> bool {
+    path.split('/').any(|segment| segment == ".git")
+}
+
+/// Exact files the engine writes. A nested file with the same basename is not one of these.
+fn generated_cache(path: &str) -> bool {
+    matches!(
+        path,
+        ".tracemark/index.db"
+            | ".tracemark/index.db-journal"
+            | ".tracemark/index.db-wal"
+            | ".tracemark/index.db-shm"
+            | ".tracemark/index.db.recovering"
+            | ".tracemark/.gitignore"
+    )
+}
+
+fn explicitly_protected(policy: Option<&Policy>, path: &str) -> bool {
+    matches!(
+        policy::judge(policy, path),
+        Class::Protected { .. } | Class::Excepted { .. }
+    )
 }
 
 fn push_findings(
@@ -497,9 +680,6 @@ fn push_findings(
     class: &Class,
     policy_note: &str,
 ) {
-    if hidden(path) {
-        return;
-    }
     let other_owned = other.map(str::to_string);
     let push = |rule, severity, message: String, pattern: Option<String>| GuardFinding {
         rule,
@@ -549,12 +729,12 @@ fn push_findings(
         Class::Unsafe {
             collapsed_protected,
         } => {
-            findings.push(push(
-                "unsafe-path",
-                Severity::High,
-                "This path is not a relative path inside the project. It was not treated as allowed.".into(),
-                None,
-            ));
+            let message = if path.starts_with("<non-utf8:") {
+                "This git path is not valid UTF-8. It was not matched to a pattern and was not treated as allowed.".into()
+            } else {
+                "This path is not a relative path inside the project. It was not treated as allowed.".into()
+            };
+            findings.push(push("unsafe-path", Severity::High, message, None));
             if let Some(pattern) = collapsed_protected {
                 if pattern == POLICY_PATH {
                     findings.push(push(
@@ -614,7 +794,7 @@ fn file_note(class: &Class) -> String {
 fn is_violation(rule: &str) -> bool {
     matches!(
         rule,
-        "protected-path" | "outside-scope" | "policy-changed" | "unsafe-path"
+        "protected-path" | "outside-scope" | "policy-changed" | "unsafe-path" | "check-incomplete"
     )
 }
 

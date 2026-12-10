@@ -68,8 +68,10 @@ enum Command {
     /// An in-scope path is not proof the change is correct. Nothing is run,
     /// built or tested. Warns unless the trusted policy sets `enforce`.
     Guard {
-        /// Commit whose policy is trusted. When omitted, the committed
-        /// policy's `baseline` is used, or HEAD when that file names none.
+        /// Commit whose policy is trusted. When omitted, the baseline is
+        /// discovered from the repository. That is not independent owner
+        /// approval, and enforce is not applied. Pass the full commit id to
+        /// pin the comparison.
         #[arg(long)]
         base: Option<String>,
     },
@@ -161,6 +163,15 @@ fn print_guard(report: &GuardReport) {
     println!(
         "Change guard compared the working tree with {} ({short}).",
         report.base
+    );
+    println!(
+        "Baseline trust: {}. Enforcement applied: {}.",
+        report.baseline_trust,
+        if report.enforcement_applied {
+            "yes"
+        } else {
+            "no"
+        }
     );
     println!("{}.", report.summary());
     if report.files.is_empty() {

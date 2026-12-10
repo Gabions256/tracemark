@@ -76,7 +76,7 @@ The agent can then find symbols, follow calls and review its own edits before ca
 - Rust `Vec::new()` is not linked to a project function named `new`. A path call is linked only when that path is the owner of the symbol. `Self::f()` is linked only from a method.
 - JSX such as `<Card />` is not a call. A React component used only in JSX shows no callers; that does not mean it is unused.
 - `review` does not check imports. Renaming or deleting a file whose importers still use the old path is not flagged.
-- Change guard reads `.tracemark/policy.toml` from the baseline commit. A working-tree edit of that file does not authorise the change. A path inside the allowed list is not proof the change is correct. With no `--base`, the committed policy's `baseline` is used.
+- Change guard reads `.tracemark/policy.toml` from the baseline commit. A working-tree edit of that file does not authorise the change. A path inside the allowed list is not proof the change is correct. With no `--base`, the baseline is discovered from the repository. That is not independent owner approval, and enforce is not applied. A policy file in Git does not prove a person approved it.
 - Rust calls inside macros (`println!`, `assert!`) are not seen.
 - `symbols`, `graph`, `explain` and `report` refuse a stale index, and they refuse an index that has never finished a scan. Scan again, or pass `--allow-stale` to read a finished scan that is now out of date. `--allow-stale` does not invent a scan that never happened.
 - Rust and Python imports are not resolved to files.

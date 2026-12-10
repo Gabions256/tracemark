@@ -122,9 +122,30 @@ pub(crate) fn parse_policy(text: &str) -> Result<Policy, String> {
 }
 
 pub(crate) fn judge(policy: Option<&Policy>, raw: &str) -> Class {
-    let path = raw.replace('\\', "/");
-    if !is_safe_relative(&path) {
-        return unsafe_class(policy, &path);
+    // Windows file names cannot contain `\`, so it is a separator there.
+    // Elsewhere it is one character of the name. This does not read the filesystem.
+    judge_with(policy, raw, cfg!(windows))
+}
+
+pub(crate) fn judge_with(
+    policy: Option<&Policy>,
+    raw: &str,
+    backslash_is_separator: bool,
+) -> Class {
+    if raw.chars().any(|c| c.is_control()) || (!backslash_is_separator && raw.contains('\\')) {
+        return Class::Unsafe {
+            collapsed_protected: None,
+        };
+    }
+    let normalized;
+    let path = if backslash_is_separator {
+        normalized = raw.replace('\\', "/");
+        normalized.as_str()
+    } else {
+        raw
+    };
+    if !is_safe_relative(path) {
+        return unsafe_class(policy, path);
     }
     if path == POLICY_PATH {
         return Class::Policy;
@@ -132,7 +153,7 @@ pub(crate) fn judge(policy: Option<&Policy>, raw: &str) -> Class {
     let Some(policy) = policy else {
         return Class::NotAuthorised;
     };
-    classify(policy, &path)
+    classify(policy, path)
 }
 
 fn build(values: Vec<(String, Value)>) -> Result<Policy, String> {
@@ -357,7 +378,7 @@ fn unsafe_class(policy: Option<&Policy>, path: &str) -> Class {
 /// Fold `.` and `..`. `None` when the path would leave the project root.
 fn lexical_inside(path: &str) -> Option<String> {
     let mut out = Vec::new();
-    for segment in path.split(['/', '\\']) {
+    for segment in path.split('/') {
         if segment.is_empty() || segment == "." {
             continue;
         }
@@ -854,5 +875,67 @@ exceptions = [\"src/auth/README.md\"]
     fn without_a_policy_a_normal_path_is_not_authorised() {
         assert_eq!(judge(None, "src/a.ts"), Class::NotAuthorised);
         assert_eq!(judge(None, POLICY_PATH), Class::Policy);
+    }
+
+    #[test]
+    fn a_backslash_is_a_separator_only_when_asked_and_never_authorises_itself() {
+        let parsed = policy(BASE);
+        match judge_with(Some(&parsed), r"src\auth\login.ts", true) {
+            Class::Protected { pattern } => assert_eq!(pattern, "src/auth/**"),
+            other => panic!("{other:?}"),
+        }
+        assert!(matches!(
+            judge_with(Some(&parsed), r"src\authentication\login.ts", true),
+            Class::Allowed { .. }
+        ));
+        assert!(matches!(
+            judge_with(Some(&parsed), "src/auth/login.ts", false),
+            Class::Protected { .. }
+        ));
+        let broad = policy("version = 1\nallowed = [\"**\", \"foo/**\"]\n");
+        assert!(matches!(
+            judge_with(Some(&broad), r"foo\bar.ts", false),
+            Class::Unsafe {
+                collapsed_protected: None
+            }
+        ));
+        assert!(matches!(
+            judge_with(Some(&broad), "foo/bar.ts", false),
+            Class::Allowed { .. }
+        ));
+        assert!(matches!(
+            judge_with(Some(&parsed), r"src\auth\..\..\etc\passwd", true),
+            Class::Unsafe { .. }
+        ));
+        assert!(matches!(
+            judge_with(Some(&parsed), r"C:\src\auth\login.ts", true),
+            Class::Unsafe { .. }
+        ));
+    }
+
+    #[test]
+    fn control_characters_and_prefix_collisions_are_not_authorised() {
+        let parsed = policy(BASE);
+        assert!(matches!(
+            judge_with(Some(&parsed), "src/auth/a\nb.ts", false),
+            Class::Unsafe {
+                collapsed_protected: None
+            }
+        ));
+        assert!(matches!(
+            judge_with(Some(&parsed), "src/auth/a\u{7f}.ts", true),
+            Class::Unsafe {
+                collapsed_protected: None
+            }
+        ));
+        let only = policy("version = 1\nprotected = [\"src/auth/**\"]\n");
+        assert!(matches!(
+            judge(Some(&only), "src/authentication/login.ts"),
+            Class::Outside
+        ));
+        assert!(matches!(
+            judge(Some(&only), "src/auth/login.ts"),
+            Class::Protected { .. }
+        ));
     }
 }
