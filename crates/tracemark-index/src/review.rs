@@ -127,6 +127,8 @@ const LIMITATIONS: &[&str] = &[
     "Structure only: Tracemark did not run, build or test this code. A recommendation is what these rules found, not proof the change is correct.",
     "Callers are linked by name. Member calls other than this/self, dynamic calls and Rust calls inside macros are not seen, so impact can be larger than shown.",
     "A Rust path call counts only when its path is the indexed owner of that symbol. `Vec::new()` is not a call to a project function named `new`. `Self::f()` counts only from a method.",
+    "JSX such as `<Card />` is not read as a call, so a React component used only in JSX shows no callers.",
+    "Imports are not checked: a renamed or deleted file whose importers still use the old path is not flagged.",
     "`no-test-calls` looks for direct calls by name from test files. A function tested indirectly is still listed.",
 ];
 

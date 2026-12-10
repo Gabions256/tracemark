@@ -21,7 +21,8 @@ const INSTRUCTIONS: &str = "Tracemark answers questions about this project's cod
 Every symbol, import and call carries an evidence class: Syntax (written in the source), StaticAnalysis \
 (matched by a rule such as a file path) or Inferred (matched by name, not type-checked). Treat Inferred \
 links as leads to verify, not facts. A Rust path call such as Vec::new() stays unresolved unless that \
-path is the indexed owner of a project symbol. Self::f() is linked only from a method. Tools rescan \
+path is the indexed owner of a project symbol. Self::f() is linked only from a method. JSX such as \
+<Card /> is not a call. Tools rescan \
 changed files before answering. A second text block starting with \"Incomplete:\" means some paths \
 could not be read. Nothing is run, built or tested, and no code leaves this machine.";
 

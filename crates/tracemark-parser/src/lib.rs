@@ -837,6 +837,20 @@ mod tests {
     }
 
     #[test]
+    fn jsx_element_is_not_a_call() {
+        let a = analyze_as(
+            "view.jsx",
+            "export function View() { return <Card title=\"x\" />; }\nfunction Card() {}\n",
+        );
+        assert!(a.symbols.iter().any(|symbol| symbol.name == "Card"));
+        assert!(
+            a.calls.iter().all(|call| call.callee != "Card"),
+            "JSX <Card /> is not a call: {:?}",
+            calls(&a)
+        );
+    }
+
+    #[test]
     fn malformed_rust_still_records_a_path_call() {
         let a = analyze_as(
             "a.rs",

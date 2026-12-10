@@ -316,6 +316,7 @@ const LIMITATIONS: &[&str] = &[
     "`Unresolved` calls may target libraries, built-ins, or code reached dynamically.",
     "`x.f()` is linked only when the receiver is `this` or `self`. Other member calls stay `Unresolved`.",
     "Rust `Type::f()` is linked only when `Type` is the indexed owner of that symbol. Library paths (`Vec::new`), `use` aliases and longer paths (`crate::mod::f` when the owner is only `mod`) stay unresolved.",
+    "JSX such as `<Card />` is not read as a call, so a React component used only in JSX shows no callers.",
     "Rust `Self::f()` is linked only when the caller is a method and `f` has that method's owner. `Self` in a free function, a module function or a function nested inside a method stays unresolved.",
     "Rust calls written inside macros (`println!`, `assert!`, ...) are not seen at all.",
     "Python `K()` is not linked to class `K`: constructor calls stay `Unresolved`.",

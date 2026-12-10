@@ -59,9 +59,11 @@ Statuses:
 | A universal correctness score | Not appropriate | No defensible method. The review text says the code was not run. |
 | Mandatory telemetry or a required AI provider | Not appropriate | The default build has no network client in the core crates. |
 
-## Open work that is not in this branch
+## Validation integration after Milestone A
 
-Pull request #21 (`fix-0.6.0-validation`, head `09b1234b4e7724db0c840a7f424e147353b5d4c6`, open, not merged) is the owner's validation branch. This branch does not contain its Windows `CREATE_NO_WINDOW` flag, its Action comment-ownership fix, its crates.io metadata, or its 0.6.0 reports. The corrupt-index behaviour here is the schema 5 version, which is stricter than #21 (recovery lock, symlink refusal, scan marker). The merge order is in the roadmap. Do not treat #21's sentence "Rust `Type::f()` is matched on `f` alone" as the current product: that was true of 0.5.0 and is corrected here. The historical reports should keep the finding and say the later correction exists.
+Milestone A is on `main` as merge `25564774f663d4efb5734c968e4be0e4d9c07eab` (candidate `28032cfae16709ed728a728093c730c1069517e4`). This branch adds the rest of pull request #21: Windows `CREATE_NO_WINDOW` on git, Action comment ownership, crates.io `description` and `repository` on the library crates, and the four 0.6.0 reports. It does not replace schema 5 recovery. Do not treat a report sentence "Rust `Type::f()` is matched on `f` alone" as the current product: that was true of 0.5.0 and ADR 0010 corrected it. Pull request #21 itself stays open until the owner closes it.
+
+The concurrent recovery test uses two threads in one process, not two operating-system processes. Fallback replacement after an error other than `NotADatabase` or `DatabaseCorrupt` still requires a full 16-byte read that is not the SQLite header. Those two SQLite codes are their own recovery path.
 
 ## Security boundaries that already hold
 
