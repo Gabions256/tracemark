@@ -1,9 +1,10 @@
 {
   "base": "HEAD",
-  "base_commit": "e06ce914647675552cf1d281306712b2aa416028",
+  "base_commit": "6b27ada8dfbd38be411971553134e4bd31766f86",
   "tests_discovered": 6,
   "cases_discovered": 6,
   "tests_recommended": 3,
+  "tests_gaps": 0,
   "tests_executed": 0,
   "test_results": "not available",
   "runtime_coverage": "not measured",
@@ -17,6 +18,7 @@
   "recommendations": [
     {
       "path": "src/checkout/CheckoutService.test.ts",
+      "availability": "present",
       "test_name": null,
       "class": "linked",
       "reasons": [
@@ -24,6 +26,7 @@
           "class": "linked",
           "evidence": "StaticAnalysis",
           "relationship": "direct-import",
+          "resolution": "current",
           "message": "The test file imports `src/checkout/CheckoutService.ts` (value, both). The path candidates for `./CheckoutService` include this file.",
           "uncertainty": "This is a file-path convention, not the TypeScript compiler. It is not proof the test runs the change, passes, or asserts the right thing.",
           "changed_path": "src/checkout/CheckoutService.ts",
@@ -45,6 +48,7 @@
           "class": "inferred",
           "evidence": "Inferred",
           "relationship": "name-call",
+          "resolution": "not-applicable",
           "message": "This test file calls `placeOrder`, and `src/checkout/CheckoutService.ts` declares placeOrder. This is a name match, not a verified call.",
           "uncertainty": "A shared name is not a verified call. The receiver was not checked, and the test was not run.",
           "changed_path": "src/checkout/CheckoutService.ts",
@@ -66,6 +70,7 @@
           "class": "heuristic",
           "evidence": "Inferred",
           "relationship": "filename",
+          "resolution": "not-applicable",
           "message": "The file name matches `src/checkout/CheckoutService.ts` by the convention key `checkout/CheckoutService`. This is a filename heuristic, not an import and not a compiler-verified relationship.",
           "uncertainty": "A matching file name is not an import and not proof this test runs the changed file.",
           "changed_path": "src/checkout/CheckoutService.ts",
@@ -95,6 +100,7 @@
     },
     {
       "path": "tests/payment.test.ts",
+      "availability": "present",
       "test_name": null,
       "class": "linked",
       "reasons": [
@@ -102,6 +108,7 @@
           "class": "linked",
           "evidence": "StaticAnalysis",
           "relationship": "direct-import",
+          "resolution": "current",
           "message": "The test file imports `src/checkout/CheckoutService.ts` (value, both). The path candidates for `../src/checkout/CheckoutService` include this file.",
           "uncertainty": "This is a file-path convention, not the TypeScript compiler. It is not proof the test runs the change, passes, or asserts the right thing.",
           "changed_path": "src/checkout/CheckoutService.ts",
@@ -123,6 +130,7 @@
           "class": "inferred",
           "evidence": "Inferred",
           "relationship": "name-call",
+          "resolution": "not-applicable",
           "message": "This test file calls `placeOrder`, and `src/checkout/CheckoutService.ts` declares placeOrder. This is a name match, not a verified call.",
           "uncertainty": "A shared name is not a verified call. The receiver was not checked, and the test was not run.",
           "changed_path": "src/checkout/CheckoutService.ts",
@@ -152,6 +160,7 @@
     },
     {
       "path": "src/checkout/flow.test.ts",
+      "availability": "present",
       "test_name": null,
       "class": "inferred",
       "reasons": [
@@ -159,6 +168,7 @@
           "class": "inferred",
           "evidence": "StaticAnalysis",
           "relationship": "indirect-import",
+          "resolution": "current",
           "message": "A resolved import chain of 2 hops reaches `src/checkout/CheckoutService.ts` (value, both).",
           "uncertainty": "An indirect path-convention chain is not proof the test runs the change. Traversal stops at the documented depth.",
           "changed_path": "src/checkout/CheckoutService.ts",
@@ -318,13 +328,15 @@
     "A case title is recorded only when `it` or `test` is called with a plain string literal, and a suite title only for `describe`. The title is the literal text, not a value a runner produced. The recommendation names the file. A title is not proof that case reaches the change. `it.only` and a template with interpolation have no title.",
     "Relative imports use the same path candidates as the index. This is not the TypeScript compiler, tsconfig paths or package exports. `require()`, a non-relative specifier, a backslash, a leading `/`, and a `:` in a specifier are not resolved. `import()` without a string is not resolved. None of these is a recommendation or a pass.",
     "Traversal follows at most 3 resolved relative imports from a test file. A cycle is not followed again. A longer chain is not a recommendation.",
-    "The index and the working tree are read separately. A relationship that exists in only one copy is kept. `both` means the same relationship was found in both. Different copies are not collapsed.",
+    "The index and the working tree are read separately. A relationship that exists in only one copy is kept. `both` means the same relationship was found in both. Different copies are not collapsed. An import in one copy does not qualify a name match that exists only in the other copy.",
     "The convention key removes one of `__tests__`, `tests`, `test` or `spec`, removes a trailing `.test` or `.spec`, and removes a leading `src/`. Equal keys are a heuristic. A similar name with a different key is rejected. A heuristic is not a compiler-verified relationship.",
-    "A call matched by name is inferred. It is added to a recommendation only when a resolved import also reaches that file. Otherwise it is rejected. A shared name is not a verified call.",
+    "A call matched by name is inferred. It is added only when that same copy, the index or the working tree, also has an import that reaches the changed file. A historical import can qualify a name match in that same copy. An import in the other copy does not. Otherwise the name is rejected. A shared name is not a verified call.",
+    "A specifier that names a deleted path, or the old path of a rename, is relationship `historical-import` and resolution `historical`. It is not a current import. A file that is in the copy is `direct-import` or `indirect-import` with resolution `current`.",
+    "A deleted test file stays in the result with availability `deleted` and is not counted as a test that can be run. An unreadable current copy with no text is `unavailable`. Neither can be executed. `tests_recommended` counts present files only. `tests_gaps` counts the others.",
     "A symbolic link is not followed, including an ancestor directory. A file over 1 MiB is not parsed. A non-UTF-8 path or file is skipped. Permission denied and other I/O errors are not absence.",
     "Gitignored files are not listed. assume-unchanged and skip-worktree paths are incomplete, not a pass. Recommendations are computed when asked and are not stored in the index. The index schema stays 5.",
     "No numerical confidence is reported. `linked`, `inferred` and `heuristic` describe why the test was selected. They are not probabilities and they are not the domain evidence class. Domain evidence is on each reason.",
-    "Ordering is deterministic: linked, then inferred, then heuristic, then the test path.",
+    "Ordering is deterministic: present files, then verification gaps, then linked, inferred, heuristic, then the test path.",
     "This check is not complete. Missing recommendations are not proof that no test is relevant."
   ]
 }

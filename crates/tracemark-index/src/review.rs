@@ -507,10 +507,15 @@ pub fn render_markdown(review: &Review) -> String {
                 .first()
                 .map(|r| r.evidence.label())
                 .unwrap_or("unknown");
+            let strength = if item.availability == "present" {
+                item.class.label().to_string()
+            } else {
+                format!("{} ({})", item.class.label(), item.availability)
+            };
             out.push_str(&format!(
                 "| {} | {} | {} | {} |\n",
                 code(&item.path),
-                item.class.label(),
+                strength,
                 reason,
                 evidence
             ));

@@ -172,7 +172,9 @@ fn a_deleted_module_keeps_the_historical_link() {
     let report = report(&root);
     let row = one(&report, "src/billing.test.ts");
     assert!(row.reasons.iter().any(|reason| {
-        reason.relationship == "direct-import" && reason.message.contains("not in this copy")
+        reason.relationship == "historical-import"
+            && reason.resolution == "historical"
+            && reason.message.contains("not in this copy")
     }));
     assert_eq!(report.tests_executed, 0);
 }

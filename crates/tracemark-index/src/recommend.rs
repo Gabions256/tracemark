@@ -73,6 +73,10 @@ pub struct TestReason {
     pub class: TestStrength,
     pub evidence: Evidence,
     pub relationship: String,
+    /// `current` for an import whose target is in this copy.
+    /// `historical` for a specifier that names a deleted path or the old path of a rename.
+    /// `not-applicable` for a filename, a changed test file, or a name match.
+    pub resolution: String,
     pub message: String,
     pub uncertainty: String,
     pub changed_path: String,
@@ -95,6 +99,11 @@ pub struct TestReason {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct TestRecommendation {
     pub path: String,
+    /// `present` when the index or the working tree still has text.
+    /// `deleted` when the change removed the file and no current copy has text.
+    /// `unavailable` when the current copies are gaps and the file was not deleted.
+    /// A deleted or unavailable row is visible and is not a test that can be run.
+    pub availability: String,
     pub test_name: Option<String>,
     pub class: TestStrength,
     pub reasons: Vec<TestReason>,
@@ -130,7 +139,10 @@ pub struct TestReport {
     pub base_commit: String,
     pub tests_discovered: usize,
     pub cases_discovered: usize,
+    /// Rows whose `availability` is `present`. A verification gap is not included.
     pub tests_recommended: usize,
+    /// Rows whose `availability` is `deleted` or `unavailable`.
+    pub tests_gaps: usize,
     pub tests_executed: u32,
     pub test_results: &'static str,
     pub runtime_coverage: &'static str,
@@ -152,9 +164,10 @@ pub struct TestReport {
 impl TestReport {
     pub fn summary(&self) -> String {
         format!(
-            "{} test file(s) discovered, {} recommended, {} executed, results {}, runtime coverage {}. Outcome: {}",
+            "{} test file(s) discovered, {} recommended, {} verification gap(s), {} executed, results {}, runtime coverage {}. Outcome: {}",
             self.tests_discovered,
             self.tests_recommended,
+            self.tests_gaps,
             self.tests_executed,
             self.test_results,
             self.runtime_coverage,
@@ -184,6 +197,7 @@ const CHANGED_TEST_UNCERTAINTY: &str =
     "A changed test file is not proof the test passes or covers any other file.";
 const NAME_UNCERTAINTY: &str =
     "A shared name is not a verified call. The receiver was not checked, and the test was not run.";
+const HISTORICAL_UNCERTAINTY: &str = "The specifier names a path that is not a file in this copy. This is not a current import and it is not proof the test runs the change.";
 
 impl Index {
     /// Recommend existing JavaScript and TypeScript tests for the change
@@ -233,6 +247,7 @@ struct Draft {
     class: TestStrength,
     evidence: Evidence,
     relationship: &'static str,
+    resolution: &'static str,
     message: String,
     uncertainty: String,
     changed_path: String,
@@ -600,6 +615,7 @@ pub(crate) fn evaluate_sources(input: &EvaluateInput) -> TestReport {
                                         import.kind,
                                         &import.source,
                                         side_name,
+                                        false,
                                     ),
                                 ));
                             }
@@ -630,6 +646,7 @@ pub(crate) fn evaluate_sources(input: &EvaluateInput) -> TestReport {
                                         import.kind,
                                         &import.source,
                                         side_name,
+                                        true,
                                     ),
                                 ));
                             } else {
@@ -678,11 +695,18 @@ pub(crate) fn evaluate_sources(input: &EvaluateInput) -> TestReport {
         }
     }
 
+    let mut connected_side: BTreeSet<(u8, String, String)> = BTreeSet::new();
+    let mut connected_any: BTreeSet<(String, String)> = BTreeSet::new();
+    for (side, draft) in &side_drafts {
+        if matches!(
+            draft.relationship,
+            "direct-import" | "indirect-import" | "historical-import"
+        ) {
+            connected_side.insert((*side, draft.test_path.clone(), draft.changed_path.clone()));
+            connected_any.insert((draft.test_path.clone(), draft.changed_path.clone()));
+        }
+    }
     let mut drafts = merge_sides(side_drafts);
-    let connected: BTreeSet<(String, String)> = drafts
-        .iter()
-        .map(|d| (d.test_path.clone(), d.changed_path.clone()))
-        .collect();
 
     let mut symbol_cache: BTreeMap<String, TargetInfo> = BTreeMap::new();
     for change in &targets {
@@ -740,6 +764,7 @@ pub(crate) fn evaluate_sources(input: &EvaluateInput) -> TestReport {
                 class: TestStrength::Linked,
                 evidence: Evidence::StaticAnalysis,
                 relationship: "changed-test",
+                resolution: "not-applicable",
                 message,
                 uncertainty: CHANGED_TEST_UNCERTAINTY.into(),
                 changed_path: change.path.clone(),
@@ -784,6 +809,7 @@ pub(crate) fn evaluate_sources(input: &EvaluateInput) -> TestReport {
                 class: TestStrength::Heuristic,
                 evidence: Evidence::Inferred,
                 relationship: "filename",
+                resolution: "not-applicable",
                 message: format!(
                     "The file name matches `{}` by the convention key `{left}`. This is a filename heuristic, not an import and not a compiler-verified relationship.",
                     change.path
@@ -848,7 +874,11 @@ pub(crate) fn evaluate_sources(input: &EvaluateInput) -> TestReport {
                     if hits.is_empty() {
                         continue;
                     }
-                    if connected.contains(&((*test_path).to_string(), change.path.clone())) {
+                    if connected_side.contains(&(
+                        side,
+                        (*test_path).to_string(),
+                        change.path.clone(),
+                    )) {
                         let names: Vec<&str> = hits
                             .iter()
                             .map(|(qualified, _)| qualified.as_str())
@@ -870,6 +900,7 @@ pub(crate) fn evaluate_sources(input: &EvaluateInput) -> TestReport {
                                 class: TestStrength::Inferred,
                                 evidence: Evidence::Inferred,
                                 relationship: "name-call",
+                                resolution: "not-applicable",
                                 message,
                                 uncertainty: NAME_UNCERTAINTY.into(),
                                 changed_path: change.path.clone(),
@@ -892,15 +923,25 @@ pub(crate) fn evaluate_sources(input: &EvaluateInput) -> TestReport {
                         change.path.clone(),
                         format!("name:{}", call.callee),
                     )) {
+                        let other_copy = connected_any
+                            .contains(&((*test_path).to_string(), change.path.clone()));
+                        let message = if other_copy {
+                            format!(
+                                "A call named `{}` appears in this copy, and `{}` declares that name. An import reaches that file in the other copy, not in this one. This copy's name match is not a recommendation.",
+                                call.callee, change.path
+                            )
+                        } else {
+                            format!(
+                                "A call named `{}` appears in this test file, and `{}` declares that name. No resolved import connects them. A shared name is not a verified call. This is not a recommendation.",
+                                call.callee, change.path
+                            )
+                        };
                         rejections.push(TestRejection {
                             path: (*test_path).to_string(),
                             class: "inferred".into(),
                             evidence: Evidence::Inferred,
                             changed_path: change.path.clone(),
-                            message: format!(
-                                "A call named `{}` appears in this test file, and `{}` declares that name. No resolved import connects them. A shared name is not a verified call. This is not a recommendation.",
-                                call.callee, change.path
-                            ),
+                            message,
                         });
                     }
                 }
@@ -910,7 +951,7 @@ pub(crate) fn evaluate_sources(input: &EvaluateInput) -> TestReport {
             if change.path == *test_path {
                 continue;
             }
-            if connected.contains(&((*test_path).to_string(), change.path.clone())) {
+            if connected_any.contains(&((*test_path).to_string(), change.path.clone())) {
                 continue;
             }
             if drafts.iter().any(|d| {
@@ -990,8 +1031,10 @@ pub(crate) fn evaluate_sources(input: &EvaluateInput) -> TestReport {
             .min()
             .unwrap_or(TestStrength::Heuristic);
         let (cases, _) = split_cases(&path, &files, &mut cache, &mut parsed, &mut parse_errors);
+        let availability = availability_of(&path, &files, &targets);
         recommendations.push(TestRecommendation {
             path,
+            availability: availability.into(),
             test_name: None,
             class,
             reasons: reasons
@@ -1000,6 +1043,7 @@ pub(crate) fn evaluate_sources(input: &EvaluateInput) -> TestReport {
                     class: d.class,
                     evidence: d.evidence,
                     relationship: d.relationship.into(),
+                    resolution: d.resolution.into(),
                     message: d.message,
                     uncertainty: d.uncertainty,
                     changed_path: d.changed_path,
@@ -1016,7 +1060,13 @@ pub(crate) fn evaluate_sources(input: &EvaluateInput) -> TestReport {
             cases,
         });
     }
-    recommendations.sort_by(|a, b| (a.class, a.path.as_str()).cmp(&(b.class, b.path.as_str())));
+    recommendations.sort_by(|a, b| {
+        (availability_rank(&a.availability), a.class, a.path.as_str()).cmp(&(
+            availability_rank(&b.availability),
+            b.class,
+            b.path.as_str(),
+        ))
+    });
     let recommendations_omitted = recommendations.len().saturating_sub(MAX_RECOMMENDATIONS);
     if recommendations_omitted > 0 {
         recommendations.truncate(MAX_RECOMMENDATIONS);
@@ -1102,14 +1152,23 @@ pub(crate) fn evaluate_sources(input: &EvaluateInput) -> TestReport {
         );
     }
 
+    let tests_recommended = recommendations
+        .iter()
+        .filter(|row| row.availability == "present")
+        .count();
+    let tests_gaps = recommendations.len() - tests_recommended;
     let outcome_note = if recommendations.is_empty() && tests_discovered == 0 {
         "No test file was discovered by the documented JavaScript and TypeScript filename conventions. No recommendation was established. That does not mean no tests are necessary."
-    } else if recommendations.is_empty() {
+    } else if tests_recommended == 0 && tests_gaps == 0 {
         "No recommendation was established by the available evidence. That does not mean no tests are necessary."
+    } else if tests_recommended == 0 {
+        "No test that can be run was established. A deleted or unreadable test listed here is a verification gap. It cannot be executed. That does not mean no tests are necessary."
+    } else if tests_gaps > 0 {
+        "These are existing tests the evidence connects to the change. They were not executed. A row marked deleted or unavailable is a verification gap and cannot be run. A recommendation is not coverage, a pass, or proof the change is correct."
     } else {
         "These are existing tests the evidence connects to the change. They were not executed. A recommendation is not coverage, a pass, or proof the change is correct."
     };
-    let outcome = if recommendations.is_empty() {
+    let outcome = if tests_recommended == 0 {
         "unknown"
     } else {
         "recommendations"
@@ -1120,7 +1179,8 @@ pub(crate) fn evaluate_sources(input: &EvaluateInput) -> TestReport {
         base_commit: input.commit.clone(),
         tests_discovered,
         cases_discovered,
-        tests_recommended: recommendations.len(),
+        tests_recommended,
+        tests_gaps,
         tests_executed: TESTS_EXECUTED,
         test_results: TEST_RESULTS,
         runtime_coverage: RUNTIME_COVERAGE,
@@ -1146,13 +1206,15 @@ fn static_limitations() -> Vec<String> {
         "A case title is recorded only when `it` or `test` is called with a plain string literal, and a suite title only for `describe`. The title is the literal text, not a value a runner produced. The recommendation names the file. A title is not proof that case reaches the change. `it.only` and a template with interpolation have no title.",
         "Relative imports use the same path candidates as the index. This is not the TypeScript compiler, tsconfig paths or package exports. `require()`, a non-relative specifier, a backslash, a leading `/`, and a `:` in a specifier are not resolved. `import()` without a string is not resolved. None of these is a recommendation or a pass.",
         "Traversal follows at most 3 resolved relative imports from a test file. A cycle is not followed again. A longer chain is not a recommendation.",
-        "The index and the working tree are read separately. A relationship that exists in only one copy is kept. `both` means the same relationship was found in both. Different copies are not collapsed.",
+        "The index and the working tree are read separately. A relationship that exists in only one copy is kept. `both` means the same relationship was found in both. Different copies are not collapsed. An import in one copy does not qualify a name match that exists only in the other copy.",
         "The convention key removes one of `__tests__`, `tests`, `test` or `spec`, removes a trailing `.test` or `.spec`, and removes a leading `src/`. Equal keys are a heuristic. A similar name with a different key is rejected. A heuristic is not a compiler-verified relationship.",
-        "A call matched by name is inferred. It is added to a recommendation only when a resolved import also reaches that file. Otherwise it is rejected. A shared name is not a verified call.",
+        "A call matched by name is inferred. It is added only when that same copy, the index or the working tree, also has an import that reaches the changed file. A historical import can qualify a name match in that same copy. An import in the other copy does not. Otherwise the name is rejected. A shared name is not a verified call.",
+        "A specifier that names a deleted path, or the old path of a rename, is relationship `historical-import` and resolution `historical`. It is not a current import. A file that is in the copy is `direct-import` or `indirect-import` with resolution `current`.",
+        "A deleted test file stays in the result with availability `deleted` and is not counted as a test that can be run. An unreadable current copy with no text is `unavailable`. Neither can be executed. `tests_recommended` counts present files only. `tests_gaps` counts the others.",
         "A symbolic link is not followed, including an ancestor directory. A file over 1 MiB is not parsed. A non-UTF-8 path or file is skipped. Permission denied and other I/O errors are not absence.",
         "Gitignored files are not listed. assume-unchanged and skip-worktree paths are incomplete, not a pass. Recommendations are computed when asked and are not stored in the index. The index schema stays 5.",
         "No numerical confidence is reported. `linked`, `inferred` and `heuristic` describe why the test was selected. They are not probabilities and they are not the domain evidence class. Domain evidence is on each reason.",
-        "Ordering is deterministic: linked, then inferred, then heuristic, then the test path.",
+        "Ordering is deterministic: present files, then verification gaps, then linked, inferred, heuristic, then the test path.",
     ]
     .into_iter()
     .map(str::to_string)
@@ -1316,19 +1378,53 @@ fn import_draft(
     kind: ImportKind,
     specifier: &str,
     source: &str,
+    historical: bool,
 ) -> Draft {
-    let class = if hop == 1 {
-        TestStrength::Linked
+    let (class, relationship, resolution, uncertainty) = if historical {
+        (
+            if hop == 1 {
+                TestStrength::Linked
+            } else {
+                TestStrength::Inferred
+            },
+            "historical-import",
+            "historical",
+            HISTORICAL_UNCERTAINTY,
+        )
+    } else if hop == 1 {
+        (
+            TestStrength::Linked,
+            "direct-import",
+            "current",
+            DIRECT_UNCERTAINTY,
+        )
     } else {
-        TestStrength::Inferred
+        (
+            TestStrength::Inferred,
+            "indirect-import",
+            "current",
+            INDIRECT_UNCERTAINTY,
+        )
     };
-    let relationship = if hop == 1 {
-        "direct-import"
-    } else {
-        "indirect-import"
-    };
-    let historical = change.status == "deleted" || change.old_path.as_deref() == Some(matched);
-    let mut message = if hop == 1 {
+    let mut message = if historical {
+        let mut text = format!(
+            "The import `{specifier}` ({}, {source}) names `{matched}`. That file is not in this copy. This is a historical path match, not a current import.",
+            kind.as_str()
+        );
+        if hop > 1 {
+            text.push_str(&format!(" The walk was {hop} hops from the test file."));
+        }
+        if change.status == "deleted" {
+            text.push_str(" The change records the path as deleted.");
+        }
+        if change.status == "renamed" && change.old_path.as_deref() == Some(matched) {
+            text.push_str(&format!(
+                " That path was renamed to `{}`. The specifier does not name the new path.",
+                change.path
+            ));
+        }
+        text
+    } else if hop == 1 {
         format!(
             "The test file imports `{}` ({}, {}). The path candidates for `{specifier}` include this file.",
             change.path,
@@ -1343,14 +1439,6 @@ fn import_draft(
             source
         )
     };
-    if historical && change.status == "deleted" {
-        message.push_str(
-            " The file is not in this copy now. The link is the path the specifier names.",
-        );
-    }
-    if change.status == "renamed" && change.old_path.as_deref() == Some(matched) {
-        message.push_str(&format!(" That path was renamed to `{}`.", change.path));
-    }
     if kind == ImportKind::Dynamic {
         message.push_str(" The specifier is a string in import(). Nothing ran it.");
     }
@@ -1362,12 +1450,9 @@ fn import_draft(
         class,
         evidence: Evidence::StaticAnalysis,
         relationship,
+        resolution,
         message,
-        uncertainty: if hop == 1 {
-            DIRECT_UNCERTAINTY.into()
-        } else {
-            INDIRECT_UNCERTAINTY.into()
-        },
+        uncertainty: uncertainty.into(),
         changed_path: change.path.clone(),
         changed_symbols: Vec::new(),
         symbol_note: String::new(),
@@ -1377,6 +1462,43 @@ fn import_draft(
         column,
         source: source.into(),
         staged: change.staged,
+    }
+}
+
+fn availability_rank(value: &str) -> u8 {
+    match value {
+        "present" => 0,
+        "deleted" => 1,
+        "unavailable" => 2,
+        _ => 3,
+    }
+}
+
+fn availability_of(
+    path: &str,
+    files: &BTreeMap<&str, &InputFile>,
+    changes: &[&InputChange],
+) -> &'static str {
+    if files
+        .get(path)
+        .is_some_and(|file| file.index.text.is_some() || file.work.text.is_some())
+    {
+        return "present";
+    }
+    let deleted = changes.iter().any(|change| {
+        change.status == "deleted"
+            && (change.path == path || change.old_path.as_deref() == Some(path))
+    });
+    if deleted {
+        return "deleted";
+    }
+    if files
+        .get(path)
+        .is_some_and(|file| file.index.gap.is_some() || file.work.gap.is_some())
+    {
+        "unavailable"
+    } else {
+        "deleted"
     }
 }
 
@@ -2094,10 +2216,14 @@ mod tests {
         );
         let row = one(&report, "src/billing.test.ts");
         assert_eq!(row.class, TestStrength::Linked);
-        assert!(row
-            .reasons
-            .iter()
-            .any(|r| r.message.contains("not in this copy")));
+        assert!(row.reasons.iter().any(|r| {
+            r.message.contains("not in this copy")
+                && r.relationship == "historical-import"
+                && r.resolution == "historical"
+                && !r.message.contains("path candidates")
+                && !r.message.contains("resolved import chain")
+        }));
+        assert_eq!(row.availability, "present");
     }
 
     #[test]
@@ -2124,7 +2250,13 @@ mod tests {
             vec![renamed("src/checkout.ts", "src/billing.ts")],
         );
         let row = one(&report, "src/pay.test.ts");
-        assert!(row.reasons.iter().any(|r| r.message.contains("renamed")));
+        assert!(row.reasons.iter().any(|r| {
+            r.message.contains("renamed")
+                && r.relationship == "historical-import"
+                && r.resolution == "historical"
+                && !r.message.contains("resolved import chain")
+                && !r.message.contains("path candidates")
+        }));
         assert_eq!(row.reasons[0].changed_path, "src/billing.ts");
     }
 
@@ -2268,6 +2400,118 @@ mod tests {
             .rejections
             .iter()
             .any(|r| r.path == "src/checkoutHelper.test.ts"));
+    }
+
+    #[test]
+    fn an_index_import_does_not_qualify_a_worktree_name_call() {
+        let report = run(
+            vec![
+                all(
+                    "src/checkout.ts",
+                    "export function placeOrder() { return 1; }\n",
+                ),
+                with_copies(
+                    "src/billing.test.ts",
+                    text_copy("it(\"no\", () => {});\n"),
+                    text_copy("import { placeOrder } from \"./checkout\";\n"),
+                    text_copy("placeOrder();\n"),
+                ),
+            ],
+            vec![modified("src/checkout.ts")],
+        );
+        let row = one(&report, "src/billing.test.ts");
+        assert!(row
+            .reasons
+            .iter()
+            .any(|r| r.relationship == "direct-import" && r.source == "index"));
+        assert!(
+            row.reasons.iter().all(|r| r.relationship != "name-call"),
+            "{:?}",
+            row.reasons
+        );
+        assert!(report
+            .rejections
+            .iter()
+            .any(|r| { r.path == "src/billing.test.ts" && r.message.contains("other copy") }));
+    }
+
+    #[test]
+    fn a_worktree_import_does_not_qualify_an_index_name_call() {
+        let report = run(
+            vec![
+                all(
+                    "src/checkout.ts",
+                    "export function placeOrder() { return 1; }\n",
+                ),
+                with_copies(
+                    "src/billing.test.ts",
+                    text_copy("it(\"no\", () => {});\n"),
+                    text_copy("placeOrder();\n"),
+                    text_copy("import { placeOrder } from \"./checkout\";\n"),
+                ),
+            ],
+            vec![modified("src/checkout.ts")],
+        );
+        let row = one(&report, "src/billing.test.ts");
+        assert!(row
+            .reasons
+            .iter()
+            .any(|r| { r.relationship == "direct-import" && r.source == "working-tree" }));
+        assert!(row.reasons.iter().all(|r| r.relationship != "name-call"));
+        assert!(report
+            .rejections
+            .iter()
+            .any(|r| { r.path == "src/billing.test.ts" && r.message.contains("other copy") }));
+    }
+
+    #[test]
+    fn a_name_call_stays_on_the_copy_that_has_the_import() {
+        let report = run(
+            vec![
+                all("src/checkout.ts", CHECKOUT),
+                with_copies(
+                    "src/billing.test.ts",
+                    text_copy("it(\"no\", () => {});\n"),
+                    text_copy("import { placeOrder } from \"./checkout\";\nplaceOrder();\n"),
+                    text_copy("it(\"no\", () => {});\n"),
+                ),
+            ],
+            vec![modified("src/checkout.ts")],
+        );
+        let row = one(&report, "src/billing.test.ts");
+        assert!(row.reasons.iter().any(|r| {
+            r.relationship == "name-call" && r.source == "index" && r.resolution == "not-applicable"
+        }));
+        assert!(row
+            .reasons
+            .iter()
+            .all(|r| r.relationship != "name-call" || r.source == "index"));
+    }
+
+    #[test]
+    fn a_historical_import_on_the_same_copy_can_qualify_a_name_call() {
+        let report = run(
+            vec![
+                with_copies(
+                    "src/checkout.ts",
+                    text_copy(CHECKOUT),
+                    missing_copy(),
+                    missing_copy(),
+                ),
+                all(
+                    "src/billing.test.ts",
+                    "import { placeOrder } from \"./checkout\";\nplaceOrder();\n",
+                ),
+            ],
+            vec![deleted("src/checkout.ts")],
+        );
+        let row = one(&report, "src/billing.test.ts");
+        assert_eq!(row.availability, "present");
+        assert!(row
+            .reasons
+            .iter()
+            .any(|r| { r.relationship == "historical-import" && r.resolution == "historical" }));
+        assert!(row.reasons.iter().any(|r| r.relationship == "name-call"));
     }
 
     #[test]
@@ -2418,6 +2662,30 @@ mod tests {
             .iter()
             .any(|r| r.message.contains("cannot be run")));
         assert_eq!(report.tests_executed, 0);
+        assert_eq!(row.availability, "deleted");
+        assert_eq!(report.tests_recommended, 0);
+        assert_eq!(report.tests_gaps, 1);
+        assert_eq!(report.outcome, "unknown");
+        assert!(!report
+            .outcome_note
+            .contains("existing tests the evidence connects"));
+    }
+
+    #[test]
+    fn an_unreadable_changed_test_is_a_gap() {
+        let report = run(
+            vec![with_copies(
+                "src/checkout.test.ts",
+                text_copy("it(\"pays\", () => {});\n"),
+                gap_copy("the file is a symlink and was not followed"),
+                gap_copy("the file is a symlink and was not followed"),
+            )],
+            vec![modified("src/checkout.test.ts")],
+        );
+        let row = one(&report, "src/checkout.test.ts");
+        assert_eq!(row.availability, "unavailable");
+        assert_eq!(report.tests_recommended, 0);
+        assert_eq!(report.tests_gaps, 1);
     }
 
     #[test]
@@ -2712,5 +2980,46 @@ mod tests {
         assert_eq!(by_class.get("linked").copied().unwrap_or(0), 15);
         assert_eq!(by_class.get("inferred").copied().unwrap_or(0), 2);
         assert_eq!(by_class.get("heuristic").copied().unwrap_or(0), 1);
+
+        let deleted_test = rows.iter().find(|row| row.name == "deleted-test").unwrap();
+        assert_eq!(deleted_test.report.tests_recommended, 0);
+        assert_eq!(deleted_test.report.tests_gaps, 1);
+        assert!(deleted_test
+            .report
+            .recommendations
+            .iter()
+            .any(|row| row.path == "src/checkout.test.ts" && row.availability == "deleted"));
+        let mut runnable_tp = 0usize;
+        let mut runnable_fp = 0usize;
+        let mut runnable_fn = 0usize;
+        let mut runnable_class = BTreeMap::new();
+        for row in &rows {
+            let recommended: BTreeSet<&str> = row
+                .report
+                .recommendations
+                .iter()
+                .filter(|item| item.availability == "present")
+                .map(|item| item.path.as_str())
+                .collect();
+            let relevant: BTreeSet<&str> = row.relevant.iter().copied().collect();
+            for path in recommended.intersection(&relevant) {
+                runnable_tp += 1;
+                let class = row
+                    .report
+                    .recommendations
+                    .iter()
+                    .find(|item| item.path == *path)
+                    .unwrap()
+                    .class
+                    .label();
+                *runnable_class.entry(class).or_insert(0usize) += 1;
+            }
+            runnable_fp += recommended.difference(&relevant).count();
+            runnable_fn += relevant.difference(&recommended).count();
+        }
+        assert_eq!((runnable_tp, runnable_fp, runnable_fn), (17, 0, 6));
+        assert_eq!(runnable_class.get("linked").copied().unwrap_or(0), 14);
+        assert_eq!(runnable_class.get("inferred").copied().unwrap_or(0), 2);
+        assert_eq!(runnable_class.get("heuristic").copied().unwrap_or(0), 1);
     }
 }

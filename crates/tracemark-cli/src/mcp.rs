@@ -26,7 +26,7 @@ path is the indexed owner of a project symbol. Self::f() is linked only from a m
 changed files before answering, except tracemark_tests, which reads git and the files and does not \
 run a scan. A second text block starting with \"Incomplete:\" means some paths \
 could not be read. tracemark_tests recommends existing JavaScript and TypeScript tests. It does not \
-run them. tests_executed is 0. A recommendation is not coverage. tracemark_guard decides allowed, protected, excluded, exception and architecture rules from the \
+run them. tests_executed is 0. A recommendation is not coverage. A row with availability deleted or unavailable cannot be run. resolution historical is not a current import. tracemark_guard decides allowed, protected, excluded, exception and architecture rules from the \
 policy committed at the baseline, never from an uncommitted policy edit. Architecture checks relative JavaScript and TypeScript imports only. An unresolved import is not a pass. Omitting the baseline discovers \
 it from the repository. That is not independent owner approval, and enforce is not applied. A path inside the allowed \
 scope is not proof the change is correct. Nothing is run, built or tested, and no code leaves this machine.";
@@ -148,7 +148,7 @@ fn tools() -> Value {
         },
         {
             "name": "tracemark_tests",
-            "description": "Recommend existing JavaScript and TypeScript tests for a change. Does not run tests, install dependencies, evaluate config, or read test results. tests_executed is 0. A recommendation is not coverage or proof the change is correct. Filename matches stay heuristic. require(), package names and aliases are not resolved.",
+            "description": "Recommend existing JavaScript and TypeScript tests for a change. Does not run tests, install dependencies, evaluate config, or read test results. tests_executed is 0. A recommendation is not coverage or proof the change is correct. availability deleted or unavailable is a verification gap and cannot be run. resolution historical is not a current import. Filename matches stay heuristic. require(), package names and aliases are not resolved.",
             "inputSchema": { "type": "object", "properties": { "base": base } },
             "annotations": read_only,
         },

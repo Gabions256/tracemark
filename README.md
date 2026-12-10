@@ -199,17 +199,21 @@ Recommendation strength is not the domain evidence class:
 
 | Strength | Meaning | Domain evidence |
 | --- | --- | --- |
-| `linked` | The test file imports the changed module by a resolved relative path, or the test file itself is in the change. | `StaticAnalysis` for the import. The changed test file is in the git diff. |
-| `inferred` | A resolved relative import chain reaches the change, within 3 hops from the test file. A name-matched call is added only when an import already reaches that file. | `StaticAnalysis` for the chain. `Inferred` for the name. |
+| `linked` | The test file imports the changed module by a one-hop relative path, or the test file itself is in the change. A one-hop match of a deleted path, or of the old path of a rename, stays `linked` and is `historical-import`. | `StaticAnalysis` for the import. The changed test file is in the git diff. |
+| `inferred` | A relative import chain reaches the change, within 3 hops from the test file. A name-matched call is added only when that same copy, the index or the working tree, already has an import that reaches the file. An import in the other copy does not qualify it. | `StaticAnalysis` for the chain. `Inferred` for the name. |
 | `heuristic` | The convention key matches. The key drops one of `__tests__`, `tests`, `test` or `spec`, a trailing `.test` or `.spec`, and a leading `src/`. | `Inferred`. Not a compiler result. |
 
 A similar name with a different key is rejected. It is not a recommendation. A bare name match without a resolved import is rejected. `require()`, a package name, an alias, a backslash, a leading `/`, a `:` in a specifier, and `import()` without a string are not resolved. They make the check incomplete. They are not a link and not a pass.
 
-Ordering is `linked`, then `inferred`, then `heuristic`, then the test path. One test is one row. Extra reasons stay on that row. The index and the working tree are not collapsed: a relationship that exists in only one copy is kept, and `source` is `both`, `index` or `working-tree`. Added, modified, deleted, renamed and copied files are handled. A deleted test file can be listed, and the message says it cannot be run. When no recommendation was established, the outcome is `unknown`. That does not mean no tests are necessary.
+Ordering is present files, then verification gaps, then `linked`, `inferred`, `heuristic`, then the test path. One test is one row. Extra reasons stay on that row. The index and the working tree are not collapsed: a relationship that exists in only one copy is kept, and `source` is `both`, `index` or `working-tree`. A name match is qualified only by an import in that same copy.
+
+Each reason has `resolution`: `current` when the import target is in that copy, `historical` when the specifier names a deleted path or the old path of a rename, and `not-applicable` otherwise. `historical-import` is not a current import. The chain ends at the path the specifier names.
+
+Each recommendation has `availability`: `present` when the index or the working tree still has the file's text, `deleted` when the change removed the file and no current copy has text, and `unavailable` when the current copies are gaps. `tests_recommended` counts present files. `tests_gaps` counts the others. A deleted or unavailable row stays visible and cannot be run. When no present test was recommended, the outcome is `unknown`. That does not mean no tests are necessary.
 
 `complete` is false when a file was skipped, a chain was longer than 3 hops, a symlink was not followed, or an import could not be resolved. A symlink, including an ancestor directory, is not followed. Gitignored tests are not listed. The result is computed when you ask. It is not stored, and the index schema stays 5.
 
-The hand-labelled corpus and its precision, recall and F1 are in [docs/benchmarks/test-intelligence.md](docs/benchmarks/test-intelligence.md). That corpus is synthetic. It is not a measure of real-world accuracy. `examples/test-intelligence` is a small TypeScript tree used to show the command. Its tests are not executed.
+The hand-labelled corpus and its precision, recall and F1 are in [docs/benchmarks/test-intelligence.md](docs/benchmarks/test-intelligence.md). That corpus is synthetic. It is not a measure of real-world accuracy. The same page records one read-only inspection of a public project. That inspection is not part of the score, and that project's tests were not executed. `examples/test-intelligence` is a small TypeScript tree used to show the command. Its tests are not executed.
 
 ### On every pull request
 

@@ -268,7 +268,12 @@ fn print_review(review: &Review) {
             .first()
             .map(|reason| reason.message.as_str())
             .unwrap_or("No reason was recorded.");
-        println!("  {} {}  {why}", item.class.label(), item.path);
+        let mark = if item.availability == "present" {
+            item.class.label().to_string()
+        } else {
+            format!("{} ({})", item.class.label(), item.availability)
+        };
+        println!("  {mark} {}  {why}", item.path);
     }
     if review.tests.recommendations.len() > 20 {
         println!("  Further test recommendations were cut short. JSON has the rest.");
@@ -325,16 +330,18 @@ fn print_tests(report: &TestReport) {
     }
     for item in report.recommendations.iter().take(40) {
         println!(
-            "\n{} {}  {}",
+            "\n{} {}  {}  {}",
             item.class.label(),
             item.path,
-            item.test_name.as_deref().unwrap_or("(file)")
+            item.test_name.as_deref().unwrap_or("(file)"),
+            item.availability
         );
         for reason in &item.reasons {
             println!(
-                "  {}  {}  {}  [{}]  {}",
+                "  {}  {}  {}  {}  [{}]  {}",
                 reason.class.label(),
                 reason.relationship,
+                reason.resolution,
                 reason.changed_path,
                 reason.evidence.label(),
                 reason.source

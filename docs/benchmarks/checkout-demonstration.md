@@ -9,41 +9,41 @@ Change guard reported 0 path violations. The file is in scope. That is not proof
 ## `tracemark tests`
 
 ```
-Tests compared the working tree with HEAD (e06ce91).
-6 test file(s) discovered, 3 recommended, 0 executed, results not available, runtime coverage not measured. Outcome: recommendations.
+Tests compared the working tree with HEAD (6b27ada).
+6 test file(s) discovered, 3 recommended, 0 verification gap(s), 0 executed, results not available, runtime coverage not measured. Outcome: recommendations.
 These are existing tests the evidence connects to the change. They were not executed. A recommendation is not coverage, a pass, or proof the change is correct.
 
-linked src/checkout/CheckoutService.test.ts  (file)
-  linked  direct-import  src/checkout/CheckoutService.ts  [static analysis]  both
+linked src/checkout/CheckoutService.test.ts  (file)  present
+  linked  direct-import  current  src/checkout/CheckoutService.ts  [static analysis]  both
   chain: src/checkout/CheckoutService.test.ts -> src/checkout/CheckoutService.ts
   symbols: placeOrder (text differs)
   The test file imports `src/checkout/CheckoutService.ts` (value, both). The path candidates for `./CheckoutService` include this file.
   This is a file-path convention, not the TypeScript compiler. It is not proof the test runs the change, passes, or asserts the right thing.
-  inferred  name-call  src/checkout/CheckoutService.ts  [inferred]  both
+  inferred  name-call  not-applicable  src/checkout/CheckoutService.ts  [inferred]  both
   chain: src/checkout/CheckoutService.test.ts -> src/checkout/CheckoutService.ts
   symbols: placeOrder (text differs)
   This test file calls `placeOrder`, and `src/checkout/CheckoutService.ts` declares placeOrder. This is a name match, not a verified call.
   A shared name is not a verified call. The receiver was not checked, and the test was not run.
-  heuristic  filename  src/checkout/CheckoutService.ts  [inferred]  both
+  heuristic  filename  not-applicable  src/checkout/CheckoutService.ts  [inferred]  both
   chain: src/checkout/CheckoutService.test.ts -> src/checkout/CheckoutService.ts
   symbols: placeOrder (text differs)
   The file name matches `src/checkout/CheckoutService.ts` by the convention key `checkout/CheckoutService`. This is a filename heuristic, not an import and not a compiler-verified relationship.
   A matching file name is not an import and not proof this test runs the changed file.
 
-linked tests/payment.test.ts  (file)
-  linked  direct-import  src/checkout/CheckoutService.ts  [static analysis]  both
+linked tests/payment.test.ts  (file)  present
+  linked  direct-import  current  src/checkout/CheckoutService.ts  [static analysis]  both
   chain: tests/payment.test.ts -> src/checkout/CheckoutService.ts
   symbols: placeOrder (text differs)
   The test file imports `src/checkout/CheckoutService.ts` (value, both). The path candidates for `../src/checkout/CheckoutService` include this file.
   This is a file-path convention, not the TypeScript compiler. It is not proof the test runs the change, passes, or asserts the right thing.
-  inferred  name-call  src/checkout/CheckoutService.ts  [inferred]  both
+  inferred  name-call  not-applicable  src/checkout/CheckoutService.ts  [inferred]  both
   chain: tests/payment.test.ts -> src/checkout/CheckoutService.ts
   symbols: placeOrder (text differs)
   This test file calls `placeOrder`, and `src/checkout/CheckoutService.ts` declares placeOrder. This is a name match, not a verified call.
   A shared name is not a verified call. The receiver was not checked, and the test was not run.
 
-inferred src/checkout/flow.test.ts  (file)
-  inferred  indirect-import  src/checkout/CheckoutService.ts  [static analysis]  both
+inferred src/checkout/flow.test.ts  (file)  present
+  inferred  indirect-import  current  src/checkout/CheckoutService.ts  [static analysis]  both
   chain: src/checkout/flow.test.ts -> src/checkout/flow.ts -> src/checkout/CheckoutService.ts
   symbols: placeOrder (text differs)
   A resolved import chain of 2 hops reaches `src/checkout/CheckoutService.ts` (value, both).
@@ -61,6 +61,7 @@ The machine-readable result of `tracemark tests --json` for this same tree is `c
 tests_discovered: 6
 cases_discovered: 6
 tests_recommended: 3
+tests_gaps: 0
 tests_executed: 0
 test_results: not available
 runtime_coverage: not measured
@@ -73,7 +74,7 @@ depth: 3
 ## `tracemark guard`
 
 ```
-Change guard compared the working tree with HEAD (e06ce91).
+Change guard compared the working tree with HEAD (6b27ada).
 Baseline trust: supplied. Enforcement applied: no.
 policy version 1, mode warn, baseline trust supplied, enforcement not applied, 0 violation(s), 1 in-scope file(s). An in-scope path is not proof the change is correct. A discovered baseline is not independent owner approval.
 
@@ -94,10 +95,10 @@ Architecture guard: status violated, 1 introduced, 0 existing, 0 removed, 1 unre
 ```
 Recommendation: Review carefully before approving
 1 high finding(s), no blockers.
-Compared with HEAD (e06ce91). 1 file(s) changed. Index rescanned first.
+Compared with HEAD (6b27ada). 1 file(s) changed. Index rescanned first.
 Change guard: policy version 1, mode warn, baseline trust supplied, enforcement not applied, 0 violation(s), 1 in-scope file(s). An in-scope path is not proof the change is correct. A discovered baseline is not independent owner approval.
 Architecture guard: status violated, 1 introduced, 0 existing, 0 removed, 1 unresolved, 0 not checked, 1 incomplete. A passing rule is not proof the software is correct or secure. No violation does not mean every import was checked.
-Tests: 6 test file(s) discovered, 3 recommended, 0 executed, results not available, runtime coverage not measured. Outcome: recommendations.
+Tests: 6 test file(s) discovered, 3 recommended, 0 verification gap(s), 0 executed, results not available, runtime coverage not measured. Outcome: recommendations.
 These are existing tests the evidence connects to the change. They were not executed. A recommendation is not coverage, a pass, or proof the change is correct.
   linked src/checkout/CheckoutService.test.ts  The test file imports `src/checkout/CheckoutService.ts` (value, both). The path candidates for `./CheckoutService` include this file.
   linked tests/payment.test.ts  The test file imports `src/checkout/CheckoutService.ts` (value, both). The path candidates for `../src/checkout/CheckoutService` include this file.
