@@ -716,7 +716,7 @@ fn observe(root: &Path, base: &str, depth: u32) -> Result<Observation> {
         Some(_) => !diff_name_status(root, "HEAD", true)?.is_empty(),
         None => true,
     };
-    let configuration = config_fingerprint(base, depth);
+    let configuration = config_fingerprint(base, &commit, depth);
     let combined = combine(&[
         &committed,
         &staged,
@@ -1178,13 +1178,15 @@ fn policy_fingerprint(name: &str, seen: &PolicySeen, absent_note: &str) -> Finge
     }
 }
 
-fn config_fingerprint(base: &str, depth: u32) -> Fingerprint {
-    let body = format!("schema\0{REPORT_SCHEMA_VERSION}\0base\0{base}\0depth\0{depth}");
+fn config_fingerprint(base: &str, resolved: &str, depth: u32) -> Fingerprint {
+    let body = format!(
+        "schema\0{REPORT_SCHEMA_VERSION}\0base\0{base}\0resolved\0{resolved}\0depth\0{depth}"
+    );
     Fingerprint {
         algorithm: ALGORITHM,
         digest: Some(fnv1a_hex(body.as_bytes())),
         status: "complete",
-        note: "The report schema, the requested baseline and the caller depth. Not a source file."
+        note: "The report schema, the requested baseline, the resolved baseline commit and the caller depth. Not a source file."
             .into(),
     }
 }

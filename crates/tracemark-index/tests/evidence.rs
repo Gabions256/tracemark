@@ -877,6 +877,48 @@ fn tests_executed_stays_zero_when_tests_exist() {
 }
 
 #[test]
+fn a_moved_baseline_name_changes_the_digest() {
+    let root = project("moving-base");
+    let older = head(&root);
+    git(&root, &["branch", "older"]);
+    write(
+        &root,
+        "src/checkout/cart.ts",
+        "export function cart() { return 2; }\n",
+    );
+    commit(&root);
+    let at_older = report(&root, "older");
+    assert_eq!(at_older.baseline.commit, older);
+    assert!(at_older
+        .tree
+        .staged_against_baseline
+        .iter()
+        .any(|row| row.contains("src/checkout/cart.ts")));
+    git(&root, &["branch", "-f", "older", "HEAD"]);
+    let at_head = report(&root, "older");
+    assert_ne!(at_older.baseline.commit, at_head.baseline.commit);
+    assert_eq!(
+        at_older.policy.baseline_digest, at_head.policy.baseline_digest,
+        "the policy bytes were unchanged, so only the resolved commit should move the digest"
+    );
+    assert_eq!(
+        at_older.source.worktree.digest,
+        at_head.source.worktree.digest
+    );
+    assert_eq!(at_older.source.staged.digest, at_head.source.staged.digest);
+    assert_ne!(
+        at_older.source.configuration.digest,
+        at_head.source.configuration.digest
+    );
+    assert_ne!(
+        at_older.source.combined.digest, at_head.source.combined.digest,
+        "the same baseline name resolved to another commit and the digest stayed the same"
+    );
+    assert!(at_head.tree.staged_against_baseline.is_empty());
+    assert!(!at_head.source.changed_during_generation);
+}
+
+#[test]
 fn configuration_records_the_requested_baseline_and_depth() {
     let root = project("config");
     let mut index = Index::open(&root).unwrap();

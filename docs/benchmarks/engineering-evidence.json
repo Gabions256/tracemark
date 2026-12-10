@@ -2,18 +2,18 @@
   "schema_version": 1,
   "tracemark_version": "0.5.0",
   "baseline": {
-    "requested": "33d643da84f2b0f5f58352e467a4bc3631bd480a",
-    "commit": "33d643da84f2b0f5f58352e467a4bc3631bd480a",
+    "requested": "839059fd265115a336a64150907e4fb4d017b9c4",
+    "commit": "839059fd265115a336a64150907e4fb4d017b9c4",
     "source": "argument",
     "trust": "pinned",
-    "head": "33d643da84f2b0f5f58352e467a4bc3631bd480a",
+    "head": "839059fd265115a336a64150907e4fb4d017b9c4",
     "head_tree": "364143782583e99e10539f4ce6839228e5ef3fc9",
     "head_describes_worktree": false
   },
   "source": {
     "committed": {
       "algorithm": "fnv1a-64",
-      "digest": "60257680951173fe",
+      "digest": "156a4e9062baa627",
       "status": "complete",
       "note": "The commit id and its tree id. This is not the working tree."
     },
@@ -49,17 +49,17 @@
     },
     "configuration": {
       "algorithm": "fnv1a-64",
-      "digest": "72a52183d00a60cb",
+      "digest": "2d0b246cb88fa259",
       "status": "complete",
-      "note": "The report schema, the requested baseline and the caller depth. Not a source file."
+      "note": "The report schema, the requested baseline, the resolved baseline commit and the caller depth. Not a source file."
     },
     "combined": {
       "algorithm": "fnv1a-64",
-      "digest": "b90a898c934140b8",
+      "digest": "4928108a5495d252",
       "status": "complete",
       "note": "FNV-1a of the component digests, in a fixed order."
     },
-    "combined_before": "b90a898c934140b8",
+    "combined_before": "4928108a5495d252",
     "changed_during_generation": false,
     "authenticates_owner": false,
     "atomic_snapshot": false
@@ -104,7 +104,7 @@
     }
   },
   "configuration": {
-    "base": "33d643da84f2b0f5f58352e467a4bc3631bd480a",
+    "base": "839059fd265115a336a64150907e4fb4d017b9c4",
     "depth": 2,
     "report_schema": 1,
     "index_schema": 5,
@@ -337,8 +337,8 @@
       }
     ],
     "changes": {
-      "base": "33d643da84f2b0f5f58352e467a4bc3631bd480a",
-      "base_commit": "33d643da84f2b0f5f58352e467a4bc3631bd480a",
+      "base": "839059fd265115a336a64150907e4fb4d017b9c4",
+      "base_commit": "839059fd265115a336a64150907e4fb4d017b9c4",
       "files": [
         {
           "path": "src/auth/login.ts",
@@ -416,8 +416,8 @@
       ]
     },
     "guard": {
-      "base": "33d643da84f2b0f5f58352e467a4bc3631bd480a",
-      "base_commit": "33d643da84f2b0f5f58352e467a4bc3631bd480a",
+      "base": "839059fd265115a336a64150907e4fb4d017b9c4",
+      "base_commit": "839059fd265115a336a64150907e4fb4d017b9c4",
       "baseline_source": "argument",
       "baseline_trust": "pinned",
       "enforcement_applied": false,
@@ -597,12 +597,12 @@
         "A policy file in Git does not prove a person approved it, and a commit id does not prove who created it. A baseline discovered from the repository, including one named by the committed policy, is not independent owner approval. When that discovered policy says enforce, the findings are listed and enforcement is not applied. Pass --base with the commit the owner authorised. A name such as HEAD is the caller's comparison, not a pin. Commits already inside the resolved commit are not part of this comparison.",
         "Git can hide a tracked file from the normal diff with assume-unchanged or skip-worktree. Those paths are an incomplete check, not a pass. This check does not replace git.",
         "Architecture guard: status violated, 1 introduced, 0 existing, 0 removed, 1 unresolved, 0 not checked, 1 incomplete. A passing rule is not proof the software is correct or secure. No violation does not mean every import was checked.",
-        "The caller supplied commit `33d643da84f2b0f5f58352e467a4bc3631bd480a`. A commit id does not prove who created the policy."
+        "The caller supplied commit `839059fd265115a336a64150907e4fb4d017b9c4`. A commit id does not prove who created the policy."
       ]
     },
     "tests": {
-      "base": "33d643da84f2b0f5f58352e467a4bc3631bd480a",
-      "base_commit": "33d643da84f2b0f5f58352e467a4bc3631bd480a",
+      "base": "839059fd265115a336a64150907e4fb4d017b9c4",
+      "base_commit": "839059fd265115a336a64150907e4fb4d017b9c4",
       "tests_discovered": 2,
       "cases_discovered": 2,
       "tests_recommended": 1,

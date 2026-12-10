@@ -17,6 +17,7 @@
 ### Fixed
 
 - The engineering report Markdown lists each finding's evidence class and its supporting call sites, and the impact section lists caller locations with their own evidence class. A cut list says the JSON has the rest.
+- The source digest includes the commit a baseline name resolved to. The same name at a later commit is a different identity, even when the policy bytes are unchanged.
 - A file the scanner indexes is part of the source digest even when `.git/info/exclude` or the global git excludes file hides it from `git ls-files --exclude-standard`.
 - The engineering report Markdown lists informational findings, with the same 30-row cut as the other attention lists. The JSON already had them.
 - Opening another folder in the desktop app clears the review on screen, including the save action, before the new project is shown.

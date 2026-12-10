@@ -51,7 +51,7 @@ There is no `quality_score` field and no risk percentage.
 - `worktree` — each tracked file that was opened. A symlink is not followed.
 - `untracked` — untracked files included in the analysis. The scanner does not read `.git/info/exclude` or the global git excludes file, and a file it still indexes is part of this digest. The index database and its journal, wal, shm, recovery lock, and `.tracemark/.gitignore` are omitted. `node_modules`, `target`, `dist`, `build`, `__pycache__`, `.venv` and `venv` are omitted.
 - `policy_baseline` and `policy_worktree` — the policy bytes. A confirmed missing file is a complete observation of that absence. A policy that cannot be read is `unavailable`.
-- `configuration` — report schema, the requested baseline string, and the caller depth.
+- `configuration` — report schema, the requested baseline string, the commit that name resolved to, and the caller depth. The requested name alone is not the comparison.
 - `combined` — FNV-1a of those digests in that fixed order.
 - `combined_before` — the combined digest from the read taken before analysis.
 
