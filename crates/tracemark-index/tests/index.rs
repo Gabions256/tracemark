@@ -22,6 +22,15 @@ fn project(name: &str, files: &[(&str, &[u8])]) -> PathBuf {
     root
 }
 
+/// `Index` does not implement `Debug`, so `Result::unwrap_err` does not compile.
+#[cfg(unix)]
+fn open_refusal(root: &Path) -> String {
+    match Index::open(root) {
+        Err(error) => error.to_string(),
+        Ok(_) => panic!("index open was expected to fail"),
+    }
+}
+
 fn copy_dir(from: &Path, to: &Path) {
     fs::create_dir_all(to).unwrap();
     for entry in fs::read_dir(from).unwrap() {
@@ -1164,7 +1173,7 @@ fn dangling_index_gitignore_is_not_created_outside_the_project() {
     fs::create_dir_all(root.join(".tracemark")).unwrap();
     std::os::unix::fs::symlink(&target, root.join(".tracemark/.gitignore")).unwrap();
 
-    let message = Index::open(&root).unwrap_err().to_string();
+    let message = open_refusal(&root);
     assert!(message.contains("symbolic link"), "{message}");
     assert!(!target.exists());
     assert!(root
@@ -1175,7 +1184,7 @@ fn dangling_index_gitignore_is_not_created_outside_the_project() {
         .is_symlink());
 
     fs::write(&target, b"secret").unwrap();
-    let message = Index::open(&root).unwrap_err().to_string();
+    let message = open_refusal(&root);
     assert!(message.contains("symbolic link"), "{message}");
     assert_eq!(fs::read(&target).unwrap(), b"secret");
 }
@@ -1194,7 +1203,7 @@ fn index_sidecar_symlinks_are_not_followed() {
         let link = root.join(".tracemark").join(name);
         let _ = fs::remove_file(&link);
         std::os::unix::fs::symlink(&secret, &link).unwrap();
-        let message = Index::open(&root).unwrap_err().to_string();
+        let message = open_refusal(&root);
         assert!(message.contains("symbolic link"), "{name}: {message}");
         assert_eq!(fs::read(&secret).unwrap(), b"keep");
         assert!(link.symlink_metadata().unwrap().file_type().is_symlink());
@@ -1205,7 +1214,7 @@ fn index_sidecar_symlinks_are_not_followed() {
     fs::write(root.join(".tracemark/index.db"), b"this is not sqlite").unwrap();
     let link = root.join(".tracemark/index.db.recovering");
     std::os::unix::fs::symlink(&secret, &link).unwrap();
-    let message = Index::open(&root).unwrap_err().to_string();
+    let message = open_refusal(&root);
     assert!(message.contains("symbolic link"), "{message}");
     assert_eq!(fs::read(&secret).unwrap(), b"keep");
     assert_eq!(
@@ -1241,7 +1250,7 @@ fn an_unreadable_database_is_not_deleted() {
         fs::File::open(&db).is_err(),
         "chmod 000 did not block this user, so this test cannot show the defect"
     );
-    let message = Index::open(&root).unwrap_err().to_string();
+    let message = open_refusal(&root);
     let mut perms = fs::metadata(&db).unwrap().permissions();
     perms.set_mode(0o600);
     fs::set_permissions(&db, perms).unwrap();
