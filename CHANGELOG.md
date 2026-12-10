@@ -10,6 +10,7 @@
 - Untracked generated cache files are omitted only at their exact paths. A tracked change to those paths is reported. A protected pattern is not dropped because a name looks like a cache file. A backslash is a directory separator on Windows only. A non-UTF-8 git path and a control character are not treated as allowed. Two renames that share a destination keep both sources. assume-unchanged and skip-worktree paths are an incomplete check, not a pass.
 - `tracemark review`, its Markdown and JSON, the desktop review screen and the read-only MCP tool `tracemark_guard` use the same decision. `review` exits 3 when the trusted policy sets `enforce` and a violation exists, in addition to `--fail-on`.
 - `.tracemark/.gitignore` is `*` plus `!policy.toml`, so the policy can be committed and the index database stays ignored. A file that is still exactly `*` is updated on the next open. Any other contents are left alone.
+- Architecture guard reads an `architecture` array in the same trusted policy. Each rule has a stable id, a description, a severity, a source pattern and a restricted target pattern, with optional exceptions. Relative JavaScript and TypeScript imports are checked with the index's existing path resolver. An unresolved import is not a pass. Rust and Python files that match a rule are not checked. A newly introduced violation can block when enforcement is applied. An existing violation is listed and does not by itself block. A working-tree edit cannot drop a rule or add an exception. `review`, Markdown, JSON, the desktop review screen and `tracemark_guard` use that one result. Passing a rule is not proof the software is correct or secure.
 
 ### Fixed
 
@@ -23,7 +24,7 @@
 ### Changed
 
 - `tracemark-domain`, `tracemark-parser` and `tracemark-index` now set `description` and `repository`. The package version is still 0.5.0. Nothing has been published to crates.io.
-- Printed limitations, the guide, the HTML report, the desktop footnote and the MCP instructions say that JSX such as `<Card />` is not a call, and that `review` does not check imports. Rust path calls are still linked only when the path is the indexed owner.
+- Printed limitations, the guide, the HTML report, the desktop footnote and the MCP instructions say that JSX such as `<Card />` is not a call. Rust path calls are still linked only when the path is the indexed owner. Relative `export ... from` statements are recorded as imports. Architecture guard is what checks them against a policy. Without architecture rules, imports are still not an architecture pass.
 
 ### Security
 

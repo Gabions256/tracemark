@@ -64,9 +64,10 @@ enum Command {
         #[arg(long, default_value_t = 1)]
         depth: u32,
     },
-    /// Compare the working tree with the trusted change-guard policy.
-    /// An in-scope path is not proof the change is correct. Nothing is run,
-    /// built or tested. Warns unless the trusted policy sets `enforce`.
+    /// Compare the working tree with the trusted change-guard policy,
+    /// including architecture rules in that same file. An in-scope path is
+    /// not proof the change is correct. Nothing is run, built or tested.
+    /// Warns unless the trusted policy sets `enforce`.
     Guard {
         /// Commit whose policy is trusted. When omitted, the baseline is
         /// discovered from the repository. That is not independent owner
@@ -75,9 +76,9 @@ enum Command {
         #[arg(long)]
         base: Option<String>,
     },
-    /// Review the change since a git commit: findings from fixed rules and a
-    /// recommendation. Structure only: nothing is run, built or tested.
-    /// Also applies the change-guard policy at `--base`.
+    /// Review the change since a git commit: findings from fixed rules, the
+    /// trusted change-guard and architecture policy, and a recommendation.
+    /// Structure only: nothing is run, built or tested.
     Review {
         /// Commit to compare the working tree with.
         #[arg(long, default_value = "HEAD")]
@@ -202,8 +203,36 @@ fn print_guard(report: &GuardReport) {
         );
         println!("  {}", finding.message);
     }
+    println!("\nArchitecture guard: {}.", report.architecture.summary());
+    let rows: Vec<_> = report
+        .architecture
+        .relationships
+        .iter()
+        .filter(|row| row.status != "compliant")
+        .collect();
+    for row in rows.iter().take(40) {
+        let place = if row.line > 0 {
+            format!("{}:{}:{}", row.path, row.line, row.column)
+        } else {
+            row.path.clone()
+        };
+        println!(
+            "  {} {}  {place}  {}  [{}]",
+            row.status,
+            row.rule_id,
+            row.specifier,
+            row.evidence.label()
+        );
+        println!("    {}", row.message);
+    }
+    if rows.len() > 40 {
+        println!("  Further architecture rows were cut short. JSON has the rest.");
+    }
     println!("\nLimitations:");
     for limitation in &report.limitations {
+        println!("- {limitation}");
+    }
+    for limitation in &report.architecture.limitations {
         println!("- {limitation}");
     }
 }
@@ -219,6 +248,10 @@ fn print_review(review: &Review) {
         changes.files.len()
     );
     println!("Change guard: {}.", review.guard.summary());
+    println!(
+        "Architecture guard: {}.",
+        review.guard.architecture.summary()
+    );
     for f in &review.findings {
         let place = if f.line > 0 {
             format!("{}:{}", f.path, f.line)

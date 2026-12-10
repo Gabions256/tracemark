@@ -18,7 +18,7 @@ Statuses:
 | Discover source files, honour ignore files, skip `node_modules` and the other fixed directories, do not follow symlinks | Verified | `tracemark-index` discovery | Ignore rules above the project root are not read. |
 | Symbols, signatures, parameters for TypeScript, JavaScript, Rust, Python | Verified | `tracemark-parser` | Syntax only. No type-checker. |
 | Calls and imports with file, line, column and an evidence class | Verified | index `resolve`, report, HTML | Classes produced today: Syntax, StaticAnalysis, Inferred. |
-| Relative TypeScript/JavaScript import to a project file | Verified | `resolve_script_import` | No `tsconfig` paths, `package.json` exports, `require()`, or re-exports. |
+| Relative TypeScript/JavaScript import to a project file | Verified | `relative_script_candidates` | No `tsconfig` paths, `package.json` exports or `require()`. A relative `export … from` is recorded and resolved with the same candidates. |
 | Call link by a unique name | Verified | `pick` | `Inferred`. Not type-checked. |
 | `x.f()` linked only for `this` / `self` | Verified | `pick` | Other member calls stay unresolved. The note counts methods of that name. |
 | Rust `Type::f()` linked only when the path is the indexed owner | Verified | `pick_path`, schema 5 | `use` aliases, type aliases and `crate::` prefixes stay unresolved. See ADR 0010. |
@@ -34,7 +34,7 @@ Statuses:
 | String defaults redacted before they are stored | Verified | parser | Numbers and other non-string defaults are kept. |
 | `changes` against one git commit | Verified | `changes.rs` | Working tree versus one commit. Not two arbitrary commits. Git must be installed. Read-only git arguments. |
 | Symbol-level added / removed / signature / body | Verified | `changes.rs` | A rename is removed plus added. |
-| Six review rules and a recommendation | Verified | `review.rs` | The recommendation is not "the change is correct". |
+| Review rules and a recommendation | Verified | `review.rs` | The recommendation is not "the change is correct". Architecture findings are copied from the trusted policy. An existing violation is info on the review so it is not described as a new defect. |
 | HTML and JSON report | Verified | `html.rs`, `Index::report` | No scripts, no network. No runtime or test evidence inside it. |
 | MCP tools on stdio | Verified for the JSON-RPC handler | `tracemark-cli` `mcp.rs` | The local test speaks JSON-RPC to the binary. Claude Code and Codex were not connected. Protocol versions offered: 2025-06-18, 2025-03-26, 2024-11-05. The spec repo also contains 2025-11-25 and 2026-07-28, which this server does not advertise. An unreadable path adds an `Incomplete:` text block. |
 | Desktop explore and review | Implemented, lightly verified | `desktop/` | The symbol list and detail view return paths that could not be read. This session did not open the window. CI's desktop workflow is what builds it. |
@@ -46,7 +46,7 @@ Statuses:
 | Capability | Status | Why it waits |
 | --- | --- | --- |
 | Change guard (allowed and protected paths) | Verified | `tracemark guard`, also applied by `review`, the desktop review screen and `tracemark_guard`. Rules come from `.tracemark/policy.toml` at the baseline commit. A working-tree edit is not applied. Protected paths beat allows and exclusions. A discovered baseline is not owner approval, and enforce is not applied to it. A pinned or supplied `--base` can enforce. Enforcement is not a correctness claim, and the check is not a filesystem sandbox. |
-| Architecture guard (import rules) | Missing | Same. A rule that presentation must not import a database needs a policy format and tests. |
+| Architecture guard (import rules) | Verified | `architecture.rs`, the same trusted policy as change guard | Relative JavaScript and TypeScript imports only. Unresolved specifiers, Rust and Python files, and a policy with no rules are not passes. A passing rule is not proof the software is correct or secure. See ADR 0012. |
 | Test recommendations beyond `no-test-calls` | Partial | The info rule is a filename and name heuristic. It is not coverage, and it does not rank tests. |
 | Authorised test execution | Missing | Must not run because an agent asked for analysis. Needs an explicit permission model. |
 | Engineering evidence report (JSON + Markdown, baseline id, stale evidence) | Partial | `report` and `review --json` exist. There is no single versioned document that ties a test run to a commit. |
@@ -62,6 +62,8 @@ Statuses:
 ## Validation integration after Milestone A
 
 Pull request #23 is merged. Canonical `main` at the start of change guard is `5a13a13db999c995d0e0e5217525b7d13b475e93`, which contains candidate `577ae6941eb67025cf65ee4517062c9e5ed39090`. Milestone A remains `25564774f663d4efb5734c968e4be0e4d9c07eab` (candidate `28032cfae16709ed728a728093c730c1069517e4`). Schema 5 recovery was not replaced. Do not treat a report sentence "Rust `Type::f()` is matched on `f` alone" as the current product: that was true of 0.5.0 and ADR 0010 corrected it. Pull request #21's remaining behaviour is on `main`. Closing that pull request is the owner's decision.
+
+Pull request #24 is merged. Architecture guard starts from `26998b0d6d64a8cee15c5601140661fdd9f96ee1` (`Merge pull request #24`), which contains candidate `d4004fec4d7faa423e6d5b768fa0864122e94474`. The package version stays 0.5.0. The index schema stays 5.
 
 The concurrent recovery test uses two threads in one process, not two operating-system processes. Fallback replacement after an error other than `NotADatabase` or `DatabaseCorrupt` still requires a full 16-byte read that is not the SQLite header. Those two SQLite codes are their own recovery path.
 

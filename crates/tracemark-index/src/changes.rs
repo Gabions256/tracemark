@@ -475,6 +475,39 @@ pub(crate) fn is_ancestor(root: &Path, ancestor: &str, descendant: &str) -> Resu
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TreeEntry {
+    pub path: GitPath,
+    /// A git symlink (`120000`). The blob is the link text, not file contents.
+    pub symlink: bool,
+}
+
+/// Every file git has at `commit`. Symlinks are marked and not followed.
+pub(crate) fn list_tree(root: &Path, commit: &str) -> Result<Vec<TreeEntry>> {
+    let out = git(root, &["ls-tree", "-z", "-r", commit])?;
+    let mut entries = Vec::new();
+    for part in out.split(|byte| *byte == 0).filter(|part| !part.is_empty()) {
+        let Some(tab) = part.iter().position(|byte| *byte == b'\t') else {
+            return Err(Error("unexpected git ls-tree output".into()));
+        };
+        let meta = std::str::from_utf8(&part[..tab]).unwrap_or("");
+        let mode = meta.split(' ').next().unwrap_or("");
+        if mode == "160000" {
+            continue;
+        }
+        entries.push(TreeEntry {
+            path: decode_git_path(&part[tab + 1..]),
+            symlink: mode == "120000",
+        });
+    }
+    Ok(entries)
+}
+
+/// Paths in the index, including a deletion that is not staged yet.
+pub(crate) fn list_index_files(root: &Path) -> Result<Vec<GitPath>> {
+    Ok(split_z(&git(root, &["ls-files", "-z", "--"])?))
+}
+
 pub(crate) fn git_blob(root: &Path, commit: &str, path: &str) -> Result<Option<Vec<u8>>> {
     let spec = format!("{commit}:./{path}");
     let output = git_command(root)

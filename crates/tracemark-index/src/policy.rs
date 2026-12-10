@@ -1,11 +1,12 @@
 //! The change-guard policy file, `.tracemark/policy.toml`.
 //!
 //! This is a TOML subset: assignments, double-quoted strings, integers and
-//! arrays of strings, plus `#` comments. Tables, single quotes and other
-//! forms are rejected. A file this parser does not understand must not be
-//! read as an empty allow-list.
+//! arrays of strings, plus `#` comments. The `architecture` value may be an
+//! array of inline tables. Other tables, single quotes and other forms are
+//! rejected. A file this parser does not understand must not be read as an
+//! empty allow-list or as a passed architecture check.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Path of the policy, relative to the project root, `/` separated.
 pub const POLICY_PATH: &str = ".tracemark/policy.toml";
@@ -22,11 +23,49 @@ pub(crate) enum Mode {
 }
 
 #[derive(Debug, Clone)]
-struct Pattern {
+pub(crate) struct Pattern {
     raw: String,
     segments: Vec<String>,
     /// A trailing `/` matches the path itself and anything under it.
     directory: bool,
+}
+
+/// Severity written on an architecture rule. The policy mode still decides
+/// whether a new violation blocks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ArchSeverity {
+    High,
+    Medium,
+    Info,
+}
+
+impl ArchSeverity {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::High => "high",
+            Self::Medium => "medium",
+            Self::Info => "info",
+        }
+    }
+}
+
+/// One architecture restriction from the trusted policy.
+/// `from` is the importer path. `to` is the resolved target path.
+#[derive(Debug, Clone)]
+pub(crate) struct ArchRule {
+    pub(crate) id: String,
+    pub(crate) description: String,
+    pub(crate) severity: ArchSeverity,
+    pub(crate) from: Pattern,
+    pub(crate) to: Pattern,
+    pub(crate) except_from: Option<Pattern>,
+    pub(crate) except_to: Option<Pattern>,
+}
+
+impl Pattern {
+    pub(crate) fn raw(&self) -> &str {
+        &self.raw
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -38,6 +77,7 @@ pub(crate) struct Policy {
     protected: Vec<Pattern>,
     exclude: Vec<Pattern>,
     exceptions: Vec<Pattern>,
+    pub(crate) architecture: Vec<ArchRule>,
 }
 
 /// How one path relates to the trusted policy.
@@ -165,6 +205,7 @@ fn build(values: Vec<(String, Value)>) -> Result<Policy, String> {
     let mut protected = Vec::new();
     let mut exclude = Vec::new();
     let mut exceptions = Vec::new();
+    let mut architecture = Vec::new();
     for (key, value) in values {
         if !seen.insert(key.clone()) {
             return Err(format!("duplicate key `{key}`"));
@@ -201,6 +242,7 @@ fn build(values: Vec<(String, Value)>) -> Result<Policy, String> {
             "protected" => protected = patterns("protected", value)?,
             "exclude" => exclude = patterns("exclude", value)?,
             "exceptions" => exceptions = patterns("exceptions", value)?,
+            "architecture" => architecture = architecture_rules(value)?,
             other => return Err(format!("unknown key `{other}`")),
         }
     }
@@ -212,7 +254,13 @@ fn build(values: Vec<(String, Value)>) -> Result<Policy, String> {
             "unsupported policy version {version}; this build reads version {POLICY_VERSION} only"
         ));
     }
-    let total = allowed.len() + protected.len() + exclude.len() + exceptions.len();
+    let arch_patterns = architecture
+        .iter()
+        .map(|rule| {
+            2 + usize::from(rule.except_from.is_some()) + usize::from(rule.except_to.is_some())
+        })
+        .sum::<usize>();
+    let total = allowed.len() + protected.len() + exclude.len() + exceptions.len() + arch_patterns;
     if total > MAX_PATTERNS {
         return Err(format!("a policy may name at most {MAX_PATTERNS} patterns"));
     }
@@ -235,6 +283,7 @@ fn build(values: Vec<(String, Value)>) -> Result<Policy, String> {
         protected,
         exclude,
         exceptions,
+        architecture,
     })
 }
 
@@ -413,7 +462,7 @@ fn first<'a>(patterns: &'a [Pattern], path: &str) -> Option<&'a str> {
 }
 
 impl Pattern {
-    fn matches(&self, path: &str) -> bool {
+    pub(crate) fn matches(&self, path: &str) -> bool {
         let parts: Vec<&str> = path.split('/').collect();
         if self.directory {
             return parts.len() >= self.segments.len()
@@ -482,6 +531,7 @@ enum Value {
     Integer(u64),
     String(String),
     Array(Vec<String>),
+    Rules(Vec<BTreeMap<String, String>>),
 }
 
 fn skip_gap(bytes: &[u8], i: &mut usize, line: &mut usize) -> Result<bool, String> {
@@ -536,7 +586,7 @@ fn parse_value(bytes: &[u8], i: &mut usize, line: &mut usize) -> Result<Value, S
         b'\'' => Err(format!(
             "line {line}: single-quoted strings are not supported"
         )),
-        b'[' => Ok(Value::Array(parse_array(bytes, i, line)?)),
+        b'[' => parse_bracket(bytes, i, line),
         b'0'..=b'9' => Ok(Value::Integer(parse_integer(bytes, i, *line)?)),
         found => Err(format!(
             "line {line}: unsupported value starting with '{}'",
@@ -587,8 +637,25 @@ fn parse_string(bytes: &[u8], i: &mut usize, line: usize) -> Result<String, Stri
     Err(format!("line {line}: a string is not closed"))
 }
 
-fn parse_array(bytes: &[u8], i: &mut usize, line: &mut usize) -> Result<Vec<String>, String> {
+fn parse_bracket(bytes: &[u8], i: &mut usize, line: &mut usize) -> Result<Value, String> {
     *i += 1;
+    skip_gap(bytes, i, line)?;
+    if *i < bytes.len() && bytes[*i] == b']' {
+        *i += 1;
+        return Ok(Value::Array(Vec::new()));
+    }
+    if *i < bytes.len() && bytes[*i] == b'{' {
+        return Ok(Value::Rules(parse_rule_tables(bytes, i, line)?));
+    }
+    Ok(Value::Array(parse_string_items(bytes, i, line)?))
+}
+
+/// `[` is already consumed. The next byte is a string or the end.
+fn parse_string_items(
+    bytes: &[u8],
+    i: &mut usize,
+    line: &mut usize,
+) -> Result<Vec<String>, String> {
     let mut items = Vec::new();
     loop {
         skip_gap(bytes, i, line)?;
@@ -611,6 +678,194 @@ fn parse_array(bytes: &[u8], i: &mut usize, line: &mut usize) -> Result<Vec<Stri
         }
         return Err(format!("line {line}: expected `,` or `]` in an array"));
     }
+}
+
+/// `[` is already consumed and the next byte is `{`.
+fn parse_rule_tables(
+    bytes: &[u8],
+    i: &mut usize,
+    line: &mut usize,
+) -> Result<Vec<BTreeMap<String, String>>, String> {
+    let mut rules = Vec::new();
+    loop {
+        skip_gap(bytes, i, line)?;
+        if *i < bytes.len() && bytes[*i] == b']' {
+            *i += 1;
+            return Ok(rules);
+        }
+        if *i >= bytes.len() || bytes[*i] != b'{' {
+            return Err(format!(
+                "line {line}: an architecture rule must be an inline table"
+            ));
+        }
+        rules.push(parse_inline_table(bytes, i, line)?);
+        skip_gap(bytes, i, line)?;
+        if *i < bytes.len() && bytes[*i] == b',' {
+            *i += 1;
+            continue;
+        }
+        if *i < bytes.len() && bytes[*i] == b']' {
+            *i += 1;
+            return Ok(rules);
+        }
+        return Err(format!(
+            "line {line}: expected `,` or `]` after an architecture rule"
+        ));
+    }
+}
+
+fn parse_inline_table(
+    bytes: &[u8],
+    i: &mut usize,
+    line: &mut usize,
+) -> Result<BTreeMap<String, String>, String> {
+    *i += 1;
+    let mut fields = BTreeMap::new();
+    loop {
+        skip_gap(bytes, i, line)?;
+        if *i < bytes.len() && bytes[*i] == b'}' {
+            *i += 1;
+            return Ok(fields);
+        }
+        let key = parse_key(bytes, i, *line)?;
+        skip_spaces(bytes, i);
+        if *i >= bytes.len() || bytes[*i] != b'=' {
+            return Err(format!("line {line}: expected `=` after `{key}`"));
+        }
+        *i += 1;
+        skip_spaces(bytes, i);
+        if *i >= bytes.len() || bytes[*i] != b'"' {
+            return Err(format!(
+                "line {line}: architecture field `{key}` must be a string"
+            ));
+        }
+        let value = parse_string(bytes, i, *line)?;
+        if fields.insert(key.clone(), value).is_some() {
+            return Err(format!("line {line}: duplicate architecture field `{key}`"));
+        }
+        skip_gap(bytes, i, line)?;
+        if *i < bytes.len() && bytes[*i] == b',' {
+            *i += 1;
+            continue;
+        }
+        if *i < bytes.len() && bytes[*i] == b'}' {
+            *i += 1;
+            return Ok(fields);
+        }
+        return Err(format!(
+            "line {line}: expected `,` or `}}` in an architecture rule"
+        ));
+    }
+}
+
+fn architecture_rules(value: Value) -> Result<Vec<ArchRule>, String> {
+    let rows = match value {
+        Value::Rules(rows) => rows,
+        Value::Array(items) if items.is_empty() => return Ok(Vec::new()),
+        _ => {
+            return Err("`architecture` must be an array of inline tables".into());
+        }
+    };
+    // shortcut: raise this if a real policy needs more architecture rules.
+    const MAX_RULES: usize = 100;
+    if rows.len() > MAX_RULES {
+        return Err(format!(
+            "a policy may name at most {MAX_RULES} architecture rules"
+        ));
+    }
+    let mut rules = Vec::with_capacity(rows.len());
+    let mut ids = BTreeSet::new();
+    for mut row in rows {
+        rules.push(one_rule(&mut row, &mut ids)?);
+    }
+    Ok(rules)
+}
+
+fn one_rule(
+    row: &mut BTreeMap<String, String>,
+    ids: &mut BTreeSet<String>,
+) -> Result<ArchRule, String> {
+    const KNOWN: &[&str] = &[
+        "id",
+        "description",
+        "severity",
+        "from",
+        "to",
+        "except_from",
+        "except_to",
+    ];
+    if let Some(key) = row.keys().find(|key| !KNOWN.contains(&key.as_str())) {
+        return Err(format!("unknown architecture field `{key}`"));
+    }
+    let id = required_field(row, "id")?;
+    let description = required_field(row, "description")?;
+    let severity = required_field(row, "severity")?;
+    let from = required_field(row, "from")?;
+    let to = required_field(row, "to")?;
+    let except_from = optional_field(row, "except_from")?;
+    let except_to = optional_field(row, "except_to")?;
+    if let Some(key) = row.keys().next() {
+        return Err(format!("unknown architecture field `{key}`"));
+    }
+    if !valid_rule_id(&id) {
+        return Err(format!(
+            "architecture rule id `{id}` must be 1 to 64 letters, digits, `.`, `_` or `-`, starting with a letter or digit"
+        ));
+    }
+    if !ids.insert(id.clone()) {
+        return Err(format!("duplicate architecture rule id `{id}`"));
+    }
+    if description.chars().count() > 200 || description.chars().any(|c| c.is_control()) {
+        return Err(format!(
+            "architecture rule `{id}` description must be 1 to 200 characters without control characters"
+        ));
+    }
+    let severity = match severity.as_str() {
+        "high" => ArchSeverity::High,
+        "medium" => ArchSeverity::Medium,
+        "info" => ArchSeverity::Info,
+        other => {
+            return Err(format!(
+                "architecture rule `{id}` has unsupported severity `{other}`; expected \"high\", \"medium\" or \"info\""
+            ));
+        }
+    };
+    Ok(ArchRule {
+        id,
+        description,
+        severity,
+        from: compile(&from)?,
+        to: compile(&to)?,
+        except_from: except_from.as_deref().map(compile).transpose()?,
+        except_to: except_to.as_deref().map(compile).transpose()?,
+    })
+}
+
+fn required_field(row: &mut BTreeMap<String, String>, key: &str) -> Result<String, String> {
+    match row.remove(key) {
+        Some(text) if !text.is_empty() => Ok(text),
+        _ => Err(format!("architecture rule is missing `{key}`")),
+    }
+}
+
+fn optional_field(row: &mut BTreeMap<String, String>, key: &str) -> Result<Option<String>, String> {
+    match row.remove(key) {
+        Some(text) if !text.is_empty() => Ok(Some(text)),
+        Some(_) => Err(format!("architecture field `{key}` must not be empty")),
+        None => Ok(None),
+    }
+}
+
+fn valid_rule_id(id: &str) -> bool {
+    let mut chars = id.chars();
+    match chars.next() {
+        Some(first) if first.is_ascii_alphanumeric() => {}
+        _ => return false,
+    }
+    id.len() <= 64
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
 }
 
 fn parse_integer(bytes: &[u8], i: &mut usize, line: usize) -> Result<u64, String> {
@@ -937,5 +1192,31 @@ exceptions = [\"src/auth/README.md\"]
             judge(Some(&only), "src/auth/login.ts"),
             Class::Protected { .. }
         ));
+    }
+
+    #[test]
+    fn architecture_rules_parse_and_old_policies_stay_valid() {
+        let old = policy(BASE);
+        assert!(old.architecture.is_empty());
+        let parsed = policy(
+            "version = 1\n\
+             architecture = [\n\
+             { id = \"ui-db\", description = \"UI must not import the database\", severity = \"high\", from = \"src/ui/**\", to = \"src/db/**\", except_from = \"src/ui/legacy/**\" },\n\
+             ]\n",
+        );
+        assert_eq!(parsed.architecture.len(), 1);
+        assert_eq!(parsed.architecture[0].id, "ui-db");
+        assert!(parsed.architecture[0].from.matches("src/ui/a.ts"));
+        assert!(!parsed.architecture[0].from.matches("src/ui-kit/a.ts"));
+        assert!(!parsed.architecture[0].from.matches("src/UI/a.ts"));
+        assert!(parsed.architecture[0].to.matches("src/db/q.ts"));
+        let err = parse_policy("version = 1\narchitecture = [{ id = \"x\", kind = \"layer\" }]\n")
+            .unwrap_err();
+        assert!(
+            err.contains("unknown architecture field") || err.contains("missing"),
+            "{err}"
+        );
+        let err = parse_policy("version = 1\narchitecture = [\"src/**\"]\n").unwrap_err();
+        assert!(err.contains("inline table"), "{err}");
     }
 }

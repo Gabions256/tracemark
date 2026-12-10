@@ -10,6 +10,7 @@ use std::collections::HashSet;
 use serde::Serialize;
 use tracemark_domain::Evidence;
 
+use crate::architecture::ArchitectureReport;
 use crate::guard::{self, GuardReport};
 use crate::{Change, ChangeReport, Edge, Index, Result};
 
@@ -122,6 +123,36 @@ pub const RULES: &[Rule] = &[
         severity: Severity::Info,
         checks: "A protected path also matches an exception in the trusted policy. The exception is visible. It is not proof the change is correct.",
     },
+    Rule {
+        id: "architecture-introduced",
+        severity: Severity::High,
+        checks: "A relative JavaScript or TypeScript import newly matches an architecture rule in the trusted policy. The finding's severity is the rule's severity. This is not proof the software is incorrect beyond that rule.",
+    },
+    Rule {
+        id: "architecture-existing",
+        severity: Severity::Info,
+        checks: "The same architecture violation was already present at the baseline. It is listed and is not attributed to this edit. The architecture report keeps the rule's severity.",
+    },
+    Rule {
+        id: "architecture-removed",
+        severity: Severity::Info,
+        checks: "A baseline architecture violation is not in the working tree as the same edge. This is not proof the software is correct.",
+    },
+    Rule {
+        id: "architecture-unresolved",
+        severity: Severity::Info,
+        checks: "An import in a changed file was not resolved. It is not a verified relationship and it is not a pass.",
+    },
+    Rule {
+        id: "architecture-not-checked",
+        severity: Severity::Info,
+        checks: "A changed Rust or Python file matches an architecture rule's source pattern. Those imports are not resolved, so the rule was not checked.",
+    },
+    Rule {
+        id: "architecture-incomplete",
+        severity: Severity::Info,
+        checks: "A changed file matching an architecture rule could not be fully read. Missing imports were not treated as compliant.",
+    },
 ];
 
 #[derive(Debug, Serialize)]
@@ -157,7 +188,7 @@ const LIMITATIONS: &[&str] = &[
     "Callers are linked by name. Member calls other than this/self, dynamic calls and Rust calls inside macros are not seen, so impact can be larger than shown.",
     "A Rust path call counts only when its path is the indexed owner of that symbol. `Vec::new()` is not a call to a project function named `new`. `Self::f()` counts only from a method.",
     "JSX such as `<Card />` is not read as a call, so a React component used only in JSX shows no callers.",
-    "Imports are not checked: a renamed or deleted file whose importers still use the old path is not flagged.",
+    "Review does not itself decide import boundaries. Architecture guard, on the same trusted policy, checks relative JavaScript and TypeScript imports. Package names, aliases, tsconfig paths, Rust and Python imports are not resolved as architectural relationships. An unresolved import is not a pass.",
     "`no-test-calls` looks for direct calls by name from test files. A function tested indirectly is still listed.",
 ];
 
@@ -187,6 +218,11 @@ impl Index {
                 evidence: item.evidence,
                 sites: Vec::new(),
             });
+        }
+        // `unconfigured` stays on `guard.architecture` so a policy with no
+        // architecture rules does not add a review finding.
+        for item in architecture_findings(&guard.architecture) {
+            findings.push(item);
         }
 
         for file in &changes.files {
@@ -377,6 +413,44 @@ fn is_test_path(path: &str) -> bool {
         || (stem.starts_with("test_") && file.ends_with(".py"))
 }
 
+fn architecture_findings(report: &ArchitectureReport) -> Vec<Finding> {
+    let mut out = Vec::new();
+    for row in &report.relationships {
+        let (rule, severity) = match (row.status.as_str(), row.comparison.as_str()) {
+            ("violated", "introduced") => ("architecture-introduced", severity_from(&row.severity)),
+            ("violated", "existing") => ("architecture-existing", Severity::Info),
+            ("removed", _) => ("architecture-removed", Severity::Info),
+            ("unresolved", _) if row.in_change => ("architecture-unresolved", Severity::Info),
+            ("not-checked", _) => ("architecture-not-checked", Severity::Info),
+            ("incomplete", _) if row.in_change => ("architecture-incomplete", Severity::Info),
+            _ => continue,
+        };
+        out.push(Finding {
+            rule,
+            severity,
+            path: row.path.clone(),
+            line: row.line,
+            symbol: if row.rule_id.is_empty() {
+                None
+            } else {
+                Some(row.rule_id.clone())
+            },
+            message: row.message.clone(),
+            evidence: row.evidence,
+            sites: Vec::new(),
+        });
+    }
+    out
+}
+
+fn severity_from(text: &str) -> Severity {
+    match text {
+        "high" => Severity::High,
+        "medium" => Severity::Medium,
+        _ => Severity::Info,
+    }
+}
+
 /// Rust `mod tests`, Python `test_*` functions and `Test*` classes.
 fn is_test_caller(qualified: &str) -> bool {
     qualified.split('.').any(|part| {
@@ -404,6 +478,49 @@ pub fn render_markdown(review: &Review) -> String {
         review.changes.files.len()
     );
     out.push_str(&format!("Change guard: {}.\n\n", review.guard.summary()));
+    out.push_str(&format!(
+        "Architecture guard: {}.\n\n",
+        review.guard.architecture.summary()
+    ));
+    let arch_rows: Vec<_> = review
+        .guard
+        .architecture
+        .relationships
+        .iter()
+        .filter(|row| row.status != "compliant")
+        .take(20)
+        .collect();
+    if !arch_rows.is_empty() {
+        out.push_str(
+            "| Architecture | Rule | Where | Import | Evidence |\n| --- | --- | --- | --- | --- |\n",
+        );
+        for row in &arch_rows {
+            let place = if row.line > 0 {
+                format!("{}:{}:{}", row.path, row.line, row.column)
+            } else {
+                row.path.clone()
+            };
+            out.push_str(&format!(
+                "| {} | {} | {} | {} | {} |\n",
+                code(&row.status),
+                code(&row.rule_id),
+                code(&place),
+                code(&row.specifier),
+                row.evidence.label()
+            ));
+        }
+        out.push('\n');
+        let hidden = review
+            .guard
+            .architecture
+            .relationships
+            .iter()
+            .filter(|row| row.status != "compliant")
+            .count();
+        if hidden > arch_rows.len() {
+            out.push_str("Architecture rows were cut short in this comment. The JSON report has the rest.\n\n");
+        }
+    }
     if review.findings.is_empty() {
         out.push_str("No findings.\n\n");
     } else {
