@@ -82,8 +82,9 @@ pub struct ArchitectureReport {
     /// or `compliant`. The first matching word wins. `compliant` is not
     /// proof the software is correct or secure.
     pub status: String,
-    /// True only when rules exist, every matching file was read, and no
-    /// import was left unresolved, omitted or cut short.
+    /// True only when rules exist, every representable matching file was
+    /// read, and no import was left unresolved, omitted or cut short.
+    /// A skipped non-UTF-8 path or an index conflict keeps this false.
     pub complete: bool,
     pub rules: Vec<ArchitectureRule>,
     pub relationships: Vec<ArchitectureRelationship>,
@@ -129,7 +130,7 @@ const CHECKED: &[&str] = &[
     "An unresolved specifier is not a verified architectural relationship and is not a pass. Package names and aliases stay unresolved.",
     "CommonJS require() is not evaluated. A backslash or absolute specifier is an unsupported path, not a resolved miss. Either one is not a pass.",
     "The index and the working tree are read separately. A staged violation is reported even when the working tree is clean, and a working-tree violation is reported even when the index is clean.",
-    "A removal is confirmed only when the index and the working tree were both read, or confirmed absent, and the edge is gone from both. A copy that could not be read makes the removal uncertain. That is not a pass.",
+    "A removal is confirmed only when the index and the working tree were both read, or confirmed absent, and the edge is gone from both. Permission denied and any other I/O error are not confirmed absence. A copy that could not be read makes the removal uncertain. That is not a pass. A path that is not valid UTF-8 was skipped, so the check is not complete.",
     "A symbolic link is not followed, including when an ancestor directory is a link. The check does not read the target.",
     "Rust and Python imports are not resolved. A file in those languages is not checked when a rule's source pattern matches it, and it is not counted as compliant.",
     "Type-only imports and re-exports are still dependencies. `import(expr)` without a string literal is incomplete.",
@@ -298,7 +299,7 @@ fn check(
                 work_exists.insert(path.clone());
                 work_link.insert(path.clone());
             }
-            Work::Absent | Work::Blocked(_) => {}
+            Work::Absent | Work::Blocked(_) | Work::Unreadable(_) => {}
         }
     }
     let current_paths = evaluate;
@@ -428,7 +429,7 @@ fn check(
     }
     if non_utf8 {
         limitations
-            .push("A path that is not valid UTF-8 was not matched to an architecture rule.".into());
+            .push("A path that is not valid UTF-8 was skipped and was not matched to an architecture rule. This check is not complete and it is not a pass.".into());
     }
     if truncated {
         limitations.push(format!(
@@ -441,15 +442,10 @@ fn check(
                 .into(),
         );
     }
-    let complete = complete && !index_conflict;
-    let status = if status == "compliant" && index_conflict {
-        "incomplete"
-    } else {
-        status
-    };
+    let (complete, status) = seal_completeness(complete, status, index_conflict, non_utf8);
     Ok(ArchitectureReport {
         configured: true,
-        status: status.into(),
+        status,
         complete,
         rules: rules.iter().map(rule_view).collect(),
         relationships,
@@ -579,10 +575,15 @@ fn read_current(
         utf8: true,
     };
     if let Some(Role::Unchecked(language)) = role(path) {
-        let linked = index_link.contains(path)
-            || matches!(classify_worktree(root, path), Work::Link | Work::Blocked(_));
+        let work = classify_worktree(root, path);
+        if let Work::Unreadable(note) = work {
+            out.push(gap(&git_path, renamed, changed, "both", staged_path, note));
+            inconclusive.insert(path.to_string(), note.to_string());
+            return Ok(());
+        }
+        let linked = index_link.contains(path) || matches!(work, Work::Link | Work::Blocked(_));
         if linked {
-            let note = match classify_worktree(root, path) {
+            let note = match work {
                 Work::Blocked(note) => note,
                 _ => "the file is a symlink and was not followed",
             };
@@ -1355,12 +1356,6 @@ fn load_index(
 
 fn load_work(root: &Path, path: &str) -> Result<Body> {
     match classify_worktree(root, path) {
-        Work::Absent => Ok(Body::Missing),
-        Work::Link => Ok(Body::Gap("the file is a symlink and was not followed")),
-        Work::Blocked(note) => Ok(Body::Gap(note)),
-        Work::File { large: true } => Ok(Body::Gap(
-            "the file is larger than 1 MiB and was not parsed",
-        )),
         Work::File { large: false } => {
             let full = work_path(root, path);
             match fs::read(&full) {
@@ -1371,14 +1366,33 @@ fn load_work(root: &Path, path: &str) -> Result<Body> {
                 Err(error) => Err(Error(format!("cannot read {path}: {error}"))),
             }
         }
+        other => Ok(unread_body(other)),
+    }
+}
+
+/// A file the walk did not open. Only `Absent` is confirmed absence.
+/// Every other unread result is a gap, so it cannot confirm a removal.
+fn unread_body(work: Work) -> Body {
+    match work {
+        Work::Absent => Body::Missing,
+        Work::Link => Body::Gap("the file is a symlink and was not followed"),
+        Work::Blocked(note) | Work::Unreadable(note) => Body::Gap(note),
+        Work::File { large: true } => Body::Gap("the file is larger than 1 MiB and was not parsed"),
+        // The caller reads a small regular file itself. If this arm is
+        // reached, the bytes were not read, so the path is not absent.
+        Work::File { large: false } => Body::Gap("the file was not read"),
     }
 }
 
 enum Work {
     Absent,
-    File { large: bool },
+    File {
+        large: bool,
+    },
     Link,
     Blocked(&'static str),
+    /// `symlink_metadata` failed for a reason other than confirmed absence.
+    Unreadable(&'static str),
 }
 
 /// Walk each path component with `symlink_metadata`. A symlink component
@@ -1392,8 +1406,9 @@ fn classify_worktree(root: &Path, rel: &str) -> Work {
     let segments: Vec<&str> = rel.split('/').collect();
     for (index, segment) in segments.iter().enumerate() {
         current.push(segment);
-        let Ok(meta) = fs::symlink_metadata(&current) else {
-            return Work::Absent;
+        let meta = match fs::symlink_metadata(&current) {
+            Ok(meta) => meta,
+            Err(error) => return work_from_metadata_error(&error),
         };
         let last = index + 1 == segments.len();
         if meta.file_type().is_symlink() {
@@ -1438,4 +1453,101 @@ fn safe_path(path: &str) -> bool {
     path.split('/').all(|segment| {
         !segment.is_empty() && segment != "." && segment != ".." && !segment.contains('\0')
     })
+}
+
+/// `NotFound` is the only confirmed absence. Permission errors and any
+/// other I/O failure stay unread, so they cannot confirm a removal.
+/// shortcut: a platform that reports a denied path as `NotFound` is still
+/// treated as absent, because that is the kind the operating system returned.
+fn work_from_metadata_error(error: &std::io::Error) -> Work {
+    match error.kind() {
+        std::io::ErrorKind::NotFound => Work::Absent,
+        std::io::ErrorKind::PermissionDenied => {
+            Work::Unreadable("permission was denied, so the path was not read")
+        }
+        _ => Work::Unreadable("an unexpected I/O error occurred, so the path was not read"),
+    }
+}
+
+/// A skipped non-UTF-8 path, or an index conflict, means the check did not
+/// see every path. `complete` is then false. A report that would have said
+/// `compliant` becomes `incomplete`. A violation already found stays listed.
+fn seal_completeness(
+    complete: bool,
+    status: &str,
+    index_conflict: bool,
+    non_utf8: bool,
+) -> (bool, String) {
+    let skipped = index_conflict || non_utf8;
+    let status = if status == "compliant" && skipped {
+        "incomplete"
+    } else {
+        status
+    };
+    (complete && !skipped, status.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{seal_completeness, unread_body, work_from_metadata_error, Body};
+    use std::io::{Error, ErrorKind};
+
+    fn gap_note(work: super::Work) -> &'static str {
+        match unread_body(work) {
+            Body::Gap(note) => note,
+            Body::Missing => panic!("the path was treated as confirmed absence"),
+            Body::Text(_) => panic!("the path was treated as file text"),
+        }
+    }
+
+    #[test]
+    fn not_found_is_confirmed_absence() {
+        let work = work_from_metadata_error(&Error::new(ErrorKind::NotFound, "missing"));
+        assert!(matches!(unread_body(work), Body::Missing));
+    }
+
+    #[test]
+    fn permission_denied_is_not_a_confirmed_removal() {
+        let work = work_from_metadata_error(&Error::new(ErrorKind::PermissionDenied, "denied"));
+        let note = gap_note(work);
+        assert!(note.contains("permission"), "{note}");
+    }
+
+    #[test]
+    fn an_unexpected_io_error_is_not_a_confirmed_removal() {
+        let work = work_from_metadata_error(&Error::new(ErrorKind::Interrupted, "signal"));
+        let note = gap_note(work);
+        assert!(
+            note.contains("I/O") || note.contains("unexpected"),
+            "{note}"
+        );
+    }
+
+    #[test]
+    fn a_skipped_non_utf8_path_is_not_a_complete_check() {
+        let (complete, status) = seal_completeness(true, "compliant", false, true);
+        assert!(!complete);
+        assert_eq!(status, "incomplete");
+    }
+
+    #[test]
+    fn a_representable_tree_can_still_be_complete() {
+        let (complete, status) = seal_completeness(true, "compliant", false, false);
+        assert!(complete);
+        assert_eq!(status, "compliant");
+    }
+
+    #[test]
+    fn a_violation_stays_visible_when_a_path_cannot_be_represented() {
+        let (complete, status) = seal_completeness(true, "violated", false, true);
+        assert!(!complete);
+        assert_eq!(status, "violated");
+    }
+
+    #[test]
+    fn an_index_conflict_still_blocks_a_complete_pass() {
+        let (complete, status) = seal_completeness(true, "compliant", true, false);
+        assert!(!complete);
+        assert_eq!(status, "incomplete");
+    }
 }

@@ -32,7 +32,7 @@ A second dependency graph, or a new compiler, would disagree with the index and 
 
 - Package imports and path aliases are unresolved. A project that imports its database through a package name will see `unresolved`, not a violation and not a pass. `require()` is `not-checked`, not a resolved relationship and not a silent pass. A backslash, a leading `/`, or a `:` in a specifier is `incomplete`.
 - Reading the index and the working tree separately means a staged violation is still reported when the working tree was restored, and a working-tree violation is still reported when the index is clean. A permitted import that remains only in the index, after the working tree has replaced it, is not listed as compliant.
-- A copy that cannot be read (not UTF-8, larger than 1 MiB, a symlink, a parser failure, a conflict stage) does not prove the baseline edge was removed.
+- A copy that cannot be read (not UTF-8, larger than 1 MiB, a symlink, a parser failure, a conflict stage, permission denied, or another I/O error from `symlink_metadata`) does not prove the baseline edge was removed. Only `NotFound` is confirmed absence. A Git path that is not valid UTF-8 is skipped and the check is not complete, including when every representable file was compliant. Change guard still classifies a non-UTF-8 diff path as unsafe.
 - Rust and Python boundaries are not checked. A rule whose `from` pattern matches those files says so.
 - The comparison can call a violation `existing` when the specifier text did not change, even if the line moved. A rename of the target file that breaks resolution becomes `removed` plus `unresolved`, not a silent pass.
 - Parsing every matching script file on both sides is extra work. A policy with no architecture rules does not do that work.
