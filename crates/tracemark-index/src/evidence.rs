@@ -8,7 +8,7 @@
 //! A digest names bytes that were read. It does not authenticate a person
 //! and it is not a signature. Two reads are not an atomic snapshot.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -833,6 +833,7 @@ fn staged_fingerprint(root: &Path, commit: &str) -> Result<(Fingerprint, Vec<Str
 
 fn worktree_fingerprint(root: &Path) -> Result<(Fingerprint, Vec<String>)> {
     let (entries, conflicts) = changes::list_index_entries(root)?;
+    let (worktree_modes, mode_note) = worktree_mode_overrides(root)?;
     let mut records = Vec::new();
     let mut incomplete_note = None;
     if !conflicts.is_empty() {
@@ -840,6 +841,9 @@ fn worktree_fingerprint(root: &Path) -> Result<(Fingerprint, Vec<String>)> {
             "The index has a conflict, so the worktree digest does not cover those paths."
                 .to_string(),
         );
+    }
+    if incomplete_note.is_none() {
+        incomplete_note = mode_note;
     }
     let mut entries = entries;
     entries.sort_by(|a, b| a.path.text.cmp(&b.path.text));
@@ -854,7 +858,14 @@ fn worktree_fingerprint(root: &Path) -> Result<(Fingerprint, Vec<String>)> {
                 entry.path.text
             ));
         }
-        records.push(format!("{}\0{}\0{}", entry.path.text, status, digest));
+        let mode = worktree_modes
+            .get(&entry.path.text.replace('\\', "/"))
+            .cloned()
+            .unwrap_or_else(|| entry.mode.clone());
+        records.push(format!(
+            "{}\0{}\0{}\0{}",
+            entry.path.text, status, mode, digest
+        ));
     }
     records.sort();
     let body = records.join("\n");
@@ -870,11 +881,47 @@ fn worktree_fingerprint(root: &Path) -> Result<(Fingerprint, Vec<String>)> {
             algorithm: ALGORITHM,
             digest: Some(fnv1a_hex(body.as_bytes())),
             status: "complete",
-            note: "FNV-1a of each tracked file that was read. Symbolic links were not followed."
+            note: "FNV-1a of each tracked file that was read, including the mode Git uses for that worktree file. Symbolic links were not followed. A mode Git does not track is not a separate identity."
                 .into(),
         },
     };
     Ok((fingerprint, paths))
+}
+
+/// Worktree modes that differ from the index. `git diff-files` is what change
+/// guard will treat as a change. The second mode is the worktree side.
+/// An empty map means Git sees the index mode for every tracked file.
+fn worktree_mode_overrides(root: &Path) -> Result<(HashMap<String, String>, Option<String>)> {
+    let out = git(root, &["diff-files", "-z", "--raw", "--"])?;
+    let mut modes = HashMap::new();
+    let mut note = None;
+    let mut parts = out.split(|byte| *byte == 0).filter(|part| !part.is_empty());
+    while let Some(meta) = parts.next() {
+        let Some(path) = parts.next() else {
+            note = Some(
+                "git diff-files returned a record this check does not understand, so the worktree mode was not fully hashed."
+                    .to_string(),
+            );
+            break;
+        };
+        let (Ok(meta), Ok(path)) = (std::str::from_utf8(meta), std::str::from_utf8(path)) else {
+            note = Some(
+                "A worktree path was not valid UTF-8, so its Git mode is not in this digest."
+                    .to_string(),
+            );
+            continue;
+        };
+        let mode = meta.split_whitespace().nth(1).unwrap_or("");
+        if mode.len() != 6 || !mode.chars().all(|ch| ch.is_ascii_hexdigit()) {
+            note = Some(
+                "git diff-files returned a mode this check does not understand, so the worktree mode was not fully hashed."
+                    .to_string(),
+            );
+            continue;
+        }
+        modes.insert(path.replace('\\', "/"), mode.to_string());
+    }
+    Ok((modes, note))
 }
 
 fn untracked_fingerprint(root: &Path) -> Result<(Fingerprint, Vec<String>, Vec<String>)> {

@@ -919,6 +919,60 @@ fn a_moved_baseline_name_changes_the_digest() {
 }
 
 #[test]
+fn the_worktree_digest_includes_the_git_file_mode() {
+    let root = project("mode");
+    let before = report(&root, "HEAD");
+    git(
+        &root,
+        &["update-index", "--chmod=+x", "src/checkout/cart.ts"],
+    );
+    let after = report(&root, "HEAD");
+    assert_eq!(before.source.worktree.status, "complete");
+    assert_eq!(after.source.worktree.status, "complete");
+    assert!(
+        after.source.worktree.note.contains("mode"),
+        "the worktree note does not name the Git mode"
+    );
+    assert_ne!(
+        before.source.worktree.digest, after.source.worktree.digest,
+        "the Git file mode changed and the worktree digest stayed the same"
+    );
+    assert_ne!(before.source.combined.digest, after.source.combined.digest);
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unstaged_executable_bit_changes_the_worktree_digest() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = project("mode-bit");
+    git(&root, &["config", "core.filemode", "true"]);
+    let before = report(&root, "HEAD");
+    let path = root.join("src/auth/login.ts");
+    let mut perms = fs::metadata(&path).unwrap().permissions();
+    perms.set_mode(perms.mode() | 0o111);
+    fs::set_permissions(&path, perms).unwrap();
+    let diff = git(&root, &["diff", "--raw", "--", "src/auth/login.ts"]);
+    assert!(
+        diff.contains("100755"),
+        "git did not see the executable bit, so this test does not cover the gap: {diff}"
+    );
+    let after = report(&root, "HEAD");
+    assert_eq!(
+        before.source.staged.digest, after.source.staged.digest,
+        "the mode change was staged, so this is not a worktree-only identity"
+    );
+    assert_ne!(before.source.worktree.digest, after.source.worktree.digest);
+    assert_ne!(before.source.combined.digest, after.source.combined.digest);
+    assert!(
+        after.review.findings.iter().any(|finding| {
+            finding.rule == "protected-path" && finding.path == "src/auth/login.ts"
+        }),
+        "change guard did not treat the mode change as a protected-path edit"
+    );
+}
+
+#[test]
 fn an_assume_unchanged_flag_changes_the_digest() {
     let root = project("assume");
     let before = report(&root, "HEAD");
