@@ -178,6 +178,18 @@ fn empty_token_values_are_not_the_default_workflow_token() {
 }
 
 #[test]
+fn a_trailing_newline_on_the_workflow_token_still_matches() {
+    let comments = format!("[{}]", comment(8, "github-actions[bot]", MARKER));
+    let supplied = format!("{DEFAULT_WORKFLOW}\n");
+    let (code, id) = run("", &supplied, DEFAULT_WORKFLOW, &comments);
+    assert_eq!((code, id.as_str()), (0, "8"));
+    let custom = format!("{CUSTOM}\r\n");
+    let (code, id) = run("", &custom, DEFAULT_WORKFLOW, &comments);
+    assert_eq!(code, 2, "{id}");
+    assert!(id.is_empty(), "{id}");
+}
+
+#[test]
 fn an_actions_flag_cannot_select_the_bot() {
     let file = tempfile_path();
     {

@@ -29,6 +29,17 @@ def valid_owner(login):
     return isinstance(login, str) and OWNER.fullmatch(login) is not None
 
 
+def token_text(value):
+    """Drop a trailing newline the runner may append to an action input.
+
+    The comparison stays exact apart from that. A custom token does not
+    become the workflow token by this.
+    """
+    if not isinstance(value, str):
+        return ""
+    return value.rstrip("\r\n")
+
+
 def is_default_workflow_token(supplied, default):
     """True when the supplied token is the workflow's automatic token.
 
@@ -36,8 +47,8 @@ def is_default_workflow_token(supplied, default):
     is not identification. A custom token that fails `gh api user` stays
     unidentified.
     """
-    if not isinstance(supplied, str) or not isinstance(default, str):
-        return False
+    supplied = token_text(supplied)
+    default = token_text(default)
     if supplied == "" or default == "":
         return False
     return hmac.compare_digest(supplied, default)
