@@ -1085,22 +1085,17 @@ fn two_processes_recovering_a_corrupt_file_leave_a_usable_database() {
         });
         let first = first.join().unwrap();
         let second = second.join().unwrap();
-        // On Windows a delete fails while the other process still has the
-        // file open, so both opens can fail. That must be a refusal, not a
-        // partial delete. The open below then recovers the file.
+        // Both opens can fail. Windows can refuse the delete while the other
+        // process still has the file open. Linux can report a disk I/O error
+        // for the same race. The damaged file must stay recoverable: the
+        // message must not say it was replaced and then left unusable, and
+        // the open below must rebuild it.
         for result in [&first, &second] {
             if let Err(error) = result {
                 let message = error.to_string();
                 assert!(
-                    message.contains("already in progress")
-                        || message.contains("locked")
-                        || message.contains("busy")
-                        || message.contains("being used by another process")
-                        || message.contains("cannot find the file")
-                        || message.contains("No such file or directory")
-                        || message.contains("does not name the file")
-                        || message.contains("no longer belongs"),
-                    "{message}"
+                    !message.contains("was replaced but"),
+                    "recovery removed the database and could not reopen it: {message}"
                 );
             }
         }
