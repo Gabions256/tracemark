@@ -616,6 +616,13 @@ fn an_unsupported_file_is_informational() {
         .iter()
         .any(|item| item.id == "not-analysed" && item.path == "notes/readme.txt"));
     assert!(report.attention.blocking.is_empty());
+    let markdown = render_engineering_markdown(&report);
+    assert!(
+        markdown.contains("Informational:"),
+        "informational findings were counted but not listed:\n{markdown}"
+    );
+    assert!(markdown.contains("notes/readme.txt"));
+    assert!(markdown.contains("not-analysed"));
 }
 
 #[test]

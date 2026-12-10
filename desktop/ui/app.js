@@ -98,6 +98,7 @@ async function openProject() {
     stat(summary.symbols, "symbols"),
     stat(summary.calls, "calls"),
     stat(summary.calls_inferred, "linked"));
+  resetReview();
   const problems = summary.warnings.length + summary.skipped.length;
   status(problems
     ? `Indexed, with ${problems} warning(s): some files could not be read and are not in the index.`
@@ -233,6 +234,15 @@ const RECOMMENDATION = {
 };
 
 let shownReport = null;
+
+function resetReview() {
+  shownReport = null;
+  $("review-result").replaceChildren(
+    el("div", { class: "empty" },
+      el("p", { text: "Review checks the change with fixed rules and the change-guard policy, and lists each risk with the evidence behind it." }),
+      el("p", { class: "muted", text: "It does not run, build or test the code, and no AI is involved. A path inside the allowed scope is not proof the change is correct." }))
+  );
+}
 
 $("review-form").addEventListener("submit", async (event) => {
   event.preventDefault();

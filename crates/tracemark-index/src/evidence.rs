@@ -1298,6 +1298,7 @@ pub fn render_engineering_markdown(report: &EngineeringReport) -> String {
         "Review required",
         &report.attention.review_required,
     );
+    push_items(&mut out, "Informational", &report.attention.informational);
 
     out.push_str("## Architecture verification\n\n");
     out.push_str(&format!(

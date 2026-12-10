@@ -36,7 +36,7 @@ Everything runs on your computer. Nothing is uploaded, and no AI is involved.
 
 Every finding shows the exact file:line behind it. Open those places and check them. The same screen lists existing JavaScript and TypeScript tests the evidence connects to the change. None of those tests were executed. A listed test is not coverage and not proof the change is correct.
 
-The screen also names the outcome code, says approval is no, and shows a source digest. That digest identifies bytes that were read. It does not prove who made the change, and `HEAD` does not describe uncommitted edits. **Save report on this computer** writes Markdown and JSON under `.tracemark/` in the project. It does not upload them.
+The screen also names the outcome code, says approval is no, and shows a source digest. That digest identifies bytes that were read. It does not prove who made the change, and `HEAD` does not describe uncommitted edits. **Save report on this computer** writes Markdown and JSON under `.tracemark/` in the project that is open. Opening another folder clears the report on screen first, so a save cannot write the previous project's report into the new folder. It does not upload them.
 
 ## 4. Read the evidence labels
 

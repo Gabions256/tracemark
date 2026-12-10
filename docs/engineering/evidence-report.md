@@ -81,7 +81,7 @@ Equal digests are not proof the tree was still during the whole read. A digest d
 
 ## Markdown
 
-The first line is `### Tracemark review: ` plus the recommendation label, so the GitHub Action can keep reading that line. The sections are: review summary, source and baseline identity, changed files and symbols, change scope verification, architecture verification, dependency and impact analysis, recommended tests, verification gaps, limitations, and recommended next actions.
+The first line is `### Tracemark review: ` plus the recommendation label, so the GitHub Action can keep reading that line. The sections are: review summary, source and baseline identity, changed files and symbols, change scope verification, architecture verification, dependency and impact analysis, recommended tests, verification gaps, limitations, and recommended next actions. Change scope verification lists blocking, review-required and informational findings. An informational finding is still not a pass.
 
 Long lists are cut in Markdown. The JSON has the rest, and the Markdown says so. Project text is one line. `<` and `>` are written as `&lt;` and `&gt;`. A backtick or a pipe in project text cannot open a code span or a table cell.
 
