@@ -963,7 +963,9 @@ fn a_literal_backslash_filename_is_not_another_directory() {
     assert_eq!(normal.classification, "in-scope");
 }
 
-#[cfg(unix)]
+// APFS rejects a file name that is not UTF-8 (EILSEQ). The fixture cannot be
+// created there, so it runs on other Unix systems. Linux CI is that run.
+#[cfg(all(unix, not(target_os = "macos")))]
 #[test]
 fn a_non_utf8_filename_is_not_authorised_by_a_broad_pattern() {
     use std::os::unix::ffi::OsStrExt;
