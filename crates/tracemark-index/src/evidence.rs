@@ -210,8 +210,11 @@ struct Observation {
     worktree_paths: Vec<String>,
     untracked_included: Vec<String>,
     untracked_omitted: Vec<String>,
+    /// The index differs from HEAD. A later commit than the baseline does not set this.
+    index_differs_from_head: bool,
     baseline_policy_bytes: Option<Vec<u8>>,
     worktree_policy_bytes: Option<Vec<u8>>,
+    policy_differs: bool,
 }
 
 impl Index {
@@ -308,10 +311,12 @@ fn compose(
     limitations.sort();
     limitations.dedup();
     let next_actions = next_actions_of(&outcome, &attention, &review);
-    let dirty = !after.staged_paths.is_empty()
+    // A commit that is not the baseline still has a clean tree when the index
+    // matches HEAD and the worktree matches the index. The baseline diff is
+    // `staged_against_baseline`, not an uncommitted change.
+    let dirty = after.index_differs_from_head
         || !after.worktree_paths.is_empty()
-        || !after.untracked_included.is_empty()
-        || after.worktree_policy_bytes != after.baseline_policy_bytes;
+        || !after.untracked_included.is_empty();
     let verification = Verification {
         tests_executed: review.tests.tests_executed,
         test_results: review.tests.test_results,
@@ -367,7 +372,7 @@ fn compose(
             applied: "baseline",
             baseline_digest: digest_of(&after.baseline_policy_bytes),
             worktree_digest: digest_of(&after.worktree_policy_bytes),
-            worktree_differs: after.worktree_policy_bytes != after.baseline_policy_bytes,
+            worktree_differs: after.policy_differs,
             version: review.guard.version,
             mode: review.guard.mode.as_str().to_string(),
             trusted: review.guard.trusted_policy,
@@ -689,18 +694,25 @@ fn observe(root: &Path, base: &str, depth: u32) -> Result<Observation> {
     let (staged, staged_paths) = staged_fingerprint(root, &commit)?;
     let (worktree, worktree_paths) = worktree_fingerprint(root)?;
     let (untracked, included, omitted) = untracked_fingerprint(root)?;
-    let baseline_policy = git_blob(root, &commit, POLICY_PATH)?;
+    let baseline_policy = match git_blob(root, &commit, POLICY_PATH)? {
+        Some(bytes) => PolicySeen::Bytes(bytes),
+        None => PolicySeen::Absent,
+    };
     let worktree_policy = read_policy_worktree(root);
-    let policy_baseline = bytes_fingerprint(
+    let policy_baseline = policy_fingerprint(
         "baseline policy",
-        baseline_policy.as_deref(),
-        "The baseline has no policy file.",
+        &baseline_policy,
+        "The baseline has no policy file. That absence was observed.",
     );
-    let policy_worktree = bytes_fingerprint(
+    let policy_worktree = policy_fingerprint(
         "working-tree policy",
-        worktree_policy.as_deref(),
-        "The working tree has no readable policy file.",
+        &worktree_policy,
+        "The working tree has no policy file. That absence was observed.",
     );
+    let index_differs_from_head = match &head {
+        Some(_) => !diff_name_status(root, "HEAD", true)?.is_empty(),
+        None => true,
+    };
     let configuration = config_fingerprint(base, depth);
     let combined = combine(&[
         &committed,
@@ -726,8 +738,10 @@ fn observe(root: &Path, base: &str, depth: u32) -> Result<Observation> {
         worktree_paths,
         untracked_included: included,
         untracked_omitted: omitted,
-        baseline_policy_bytes: baseline_policy,
-        worktree_policy_bytes: worktree_policy,
+        index_differs_from_head,
+        baseline_policy_bytes: policy_bytes(&baseline_policy),
+        worktree_policy_bytes: policy_bytes(&worktree_policy),
+        policy_differs: policy_differs(&baseline_policy, &worktree_policy),
     })
 }
 
@@ -1051,26 +1065,64 @@ fn safe_rel(path: &str) -> bool {
     })
 }
 
-fn read_policy_worktree(root: &Path) -> Option<Vec<u8>> {
-    if classify(root, POLICY_PATH) != PathKind::File {
-        return None;
-    }
-    fs::read(joined(root, POLICY_PATH)).ok()
+enum PolicySeen {
+    Bytes(Vec<u8>),
+    /// The path was confirmed missing. That is a complete observation.
+    Absent,
+    Unread(&'static str),
 }
 
-fn bytes_fingerprint(name: &str, bytes: Option<&[u8]>, absent: &str) -> Fingerprint {
-    match bytes {
-        Some(bytes) => Fingerprint {
+fn read_policy_worktree(root: &Path) -> PolicySeen {
+    match classify(root, POLICY_PATH) {
+        PathKind::Absent => PolicySeen::Absent,
+        PathKind::File => match fs::read(joined(root, POLICY_PATH)) {
+            Ok(bytes) => PolicySeen::Bytes(bytes),
+            Err(_) => PolicySeen::Unread("The working-tree policy could not be read."),
+        },
+        PathKind::Symlink => {
+            PolicySeen::Unread("The working-tree policy is a symbolic link and was not followed.")
+        }
+        PathKind::Unreadable => PolicySeen::Unread("The working-tree policy could not be read."),
+    }
+}
+
+fn policy_bytes(seen: &PolicySeen) -> Option<Vec<u8>> {
+    match seen {
+        PolicySeen::Bytes(bytes) => Some(bytes.clone()),
+        PolicySeen::Absent | PolicySeen::Unread(_) => None,
+    }
+}
+
+fn policy_differs(baseline: &PolicySeen, work: &PolicySeen) -> bool {
+    match (baseline, work) {
+        (PolicySeen::Bytes(left), PolicySeen::Bytes(right)) => left != right,
+        (PolicySeen::Absent, PolicySeen::Absent) => false,
+        (PolicySeen::Bytes(_), PolicySeen::Absent) | (PolicySeen::Absent, PolicySeen::Bytes(_)) => {
+            true
+        }
+        _ => false,
+    }
+}
+
+fn policy_fingerprint(name: &str, seen: &PolicySeen, absent_note: &str) -> Fingerprint {
+    match seen {
+        PolicySeen::Bytes(bytes) => Fingerprint {
             algorithm: ALGORITHM,
             digest: Some(fnv1a_hex(bytes)),
             status: "complete",
             note: format!("FNV-1a of the {name} bytes that were read."),
         },
-        None => Fingerprint {
+        PolicySeen::Absent => Fingerprint {
+            algorithm: ALGORITHM,
+            digest: Some(fnv1a_hex(format!("absent\0{name}").as_bytes())),
+            status: "complete",
+            note: absent_note.into(),
+        },
+        PolicySeen::Unread(note) => Fingerprint {
             algorithm: ALGORITHM,
             digest: None,
             status: "unavailable",
-            note: absent.into(),
+            note: (*note).into(),
         },
     }
 }

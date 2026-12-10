@@ -256,6 +256,32 @@ fn a_clean_committed_tree_is_not_dirty() {
 }
 
 #[test]
+fn a_later_commit_is_not_a_dirty_tree() {
+    let root = project("later");
+    let base = head(&root);
+    write(
+        &root,
+        "src/checkout/cart.ts",
+        "export function cart() { return 2; }\n",
+    );
+    commit(&root);
+    let report = report(&root, &base);
+    assert_ne!(
+        report.baseline.commit,
+        report.baseline.head.as_deref().unwrap()
+    );
+    assert!(report
+        .tree
+        .staged_against_baseline
+        .iter()
+        .any(|row| row.contains("src/checkout/cart.ts")));
+    assert!(report.tree.worktree_against_index.is_empty());
+    assert!(!report.tree.dirty);
+    assert_eq!(report.source.combined.status, "complete");
+    assert!(report.index.current);
+}
+
+#[test]
 fn the_same_tree_keeps_one_digest() {
     let root = project("stable");
     let first = report(&root, "HEAD");
@@ -322,6 +348,15 @@ fn no_policy_is_unconfigured_and_not_a_pass() {
         .map(|item| item.id.as_str())
         .collect();
     assert_eq!(ids, ["architecture-guard", "change-guard"]);
+    assert_eq!(report.source.policy_baseline.status, "complete");
+    assert_eq!(report.source.policy_worktree.status, "complete");
+    assert!(report.policy.baseline_digest.is_none());
+    assert_eq!(report.source.combined.status, "complete");
+    assert!(!report
+        .attention
+        .incomplete
+        .iter()
+        .any(|item| item.id == "source-identity"));
 }
 
 #[test]

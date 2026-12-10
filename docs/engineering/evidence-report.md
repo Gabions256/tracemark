@@ -57,7 +57,7 @@ There is no `quality_score` field and no risk percentage.
 
 Equal digests are not proof the tree was still during the whole read. A digest does not authenticate an owner.
 
-`tree` lists staged paths against the baseline, worktree paths against the index, untracked paths that were included, and cache paths that were omitted. `dirty` is true when any of those path lists is non-empty or the working-tree policy bytes differ from the baseline policy.
+`tree` lists staged paths against the baseline, worktree paths against the index, untracked paths that were included, and cache paths that were omitted. `dirty` means uncommitted state: the index differs from HEAD, the worktree differs from the index, or an included untracked file exists. A later commit than the baseline is not dirty by itself. Those paths stay in `staged_against_baseline`. A policy file that is confirmed absent is a complete observation. A policy that cannot be read is `unavailable`, and the combined status says so.
 
 `policy` names the file, which copy was applied, both digests, whether they differ, the policy version, the mode, and whether a trusted policy existed.
 
