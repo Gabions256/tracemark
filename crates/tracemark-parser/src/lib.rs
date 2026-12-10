@@ -5,8 +5,8 @@
 use std::collections::HashMap;
 
 use tracemark_domain::{
-    fnv1a_hex, CallForm, CallSite, Capabilities, Diagnostic, FileAnalysis, Import, ParseStatus,
-    SourceRange, Symbol, SymbolKind,
+    fnv1a_hex, CallForm, CallSite, Capabilities, Diagnostic, FileAnalysis, Import, ImportKind,
+    ParseStatus, SourceRange, Symbol, SymbolKind,
 };
 use tree_sitter::{Language, Node, Parser};
 
@@ -283,7 +283,11 @@ impl<'a> Walk<'a> {
     fn export_names(&mut self, node: Node) {
         self.esm = true;
         // `export { a } from './x'` re-exports another module's `a`.
+        // `export { a } from './x'` and `export * from './x'` are dependencies.
+        // A type-only re-export (`export type { A } from`) stays a dependency
+        // and is labelled type, not dropped.
         if node.child_by_field_name("source").is_some() {
+            self.record_reexport(node);
             return;
         }
         if let Some(value) = node.child_by_field_name("value") {
@@ -323,6 +327,22 @@ impl<'a> Walk<'a> {
     fn import(&mut self, node: Node) -> bool {
         if self.family == Family::Script && node.kind() == "import_statement" {
             self.esm = true;
+            if let Some(clause) = node
+                .named_children(&mut node.walk())
+                .find(|child| child.kind() == "import_require_clause")
+            {
+                let source = self
+                    .field_text(clause, "source")
+                    .unwrap_or("")
+                    .trim_matches(['"', '\'', '`'])
+                    .to_string();
+                self.out.imports.push(Import {
+                    source,
+                    kind: ImportKind::Require,
+                    range: range(node),
+                });
+                return true;
+            }
         }
         let sources: Vec<&str> = match (self.family, node.kind()) {
             (Family::Script, "import_statement") => self
@@ -346,13 +366,109 @@ impl<'a> Walk<'a> {
                 .collect(),
             _ => return false,
         };
+        let kind = if self.family == Family::Script && node.kind() == "import_statement" {
+            script_import_kind(self.text(node).unwrap_or(""))
+        } else {
+            ImportKind::Value
+        };
         for source in sources {
             self.out.imports.push(Import {
                 source: source.to_string(),
+                kind,
                 range: range(node),
             });
         }
         true
+    }
+
+    fn record_reexport(&mut self, node: Node) {
+        let Some(text) = self.field_text(node, "source") else {
+            return;
+        };
+        let source = text.trim_matches(['"', '\'', '`']);
+        if source.is_empty() {
+            return;
+        }
+        let kind = if is_type_keyword(self.text(node).unwrap_or(""), "export") {
+            ImportKind::Type
+        } else {
+            ImportKind::Reexport
+        };
+        self.out.imports.push(Import {
+            source: source.to_string(),
+            kind,
+            range: range(node),
+        });
+    }
+
+    fn record_dynamic(&mut self, node: Node) {
+        let mut literal = None;
+        let mut other = false;
+        if let Some(args) = node.child_by_field_name("arguments") {
+            for child in args.named_children(&mut args.walk()) {
+                if child.kind() == "string" {
+                    if literal.is_some() {
+                        other = true;
+                    }
+                    literal = self
+                        .text(child)
+                        .map(|text| text.trim_matches(['"', '\'']).trim_matches('`').to_string());
+                } else {
+                    other = true;
+                }
+            }
+        } else {
+            other = true;
+        }
+        let (source, kind) = if !other {
+            if let Some(source) = literal {
+                (source, ImportKind::Dynamic)
+            } else {
+                (String::new(), ImportKind::DynamicUnknown)
+            }
+        } else {
+            (String::new(), ImportKind::DynamicUnknown)
+        };
+        self.out.imports.push(Import {
+            source,
+            kind,
+            range: range(node),
+        });
+    }
+
+    fn record_require(&mut self, node: Node) {
+        let mut literal = None;
+        let mut other = false;
+        if let Some(args) = node.child_by_field_name("arguments") {
+            for child in args.named_children(&mut args.walk()) {
+                if child.kind() == "string" {
+                    if literal.is_some() {
+                        other = true;
+                    }
+                    literal = self
+                        .text(child)
+                        .map(|text| text.trim_matches(['"', '\'']).trim_matches('`').to_string());
+                } else {
+                    other = true;
+                }
+            }
+        } else {
+            other = true;
+        }
+        let (source, kind) = if !other {
+            if let Some(source) = literal {
+                (source, ImportKind::Require)
+            } else {
+                (String::new(), ImportKind::RequireUnknown)
+            }
+        } else {
+            (String::new(), ImportKind::RequireUnknown)
+        };
+        self.out.imports.push(Import {
+            source,
+            kind,
+            range: range(node),
+        });
     }
 
     fn call(&mut self, node: Node) -> bool {
@@ -368,6 +484,21 @@ impl<'a> Walk<'a> {
         let Some(function) = node.child_by_field_name(field) else {
             return true;
         };
+        // `import('./x')` is a call whose callee is the import keyword.
+        // It is not a function call, and a non-literal argument is not a path.
+        if self.family == Family::Script && function.kind() == "import" {
+            self.record_dynamic(node);
+            return true;
+        }
+        // `require("./x")` is CommonJS. It is recorded so a check can say it
+        // was not evaluated. It is not a function call this engine links.
+        if self.family == Family::Script
+            && function.kind() == "identifier"
+            && self.text(function) == Some("require")
+        {
+            self.record_require(node);
+            return true;
+        }
         let callee = match function.kind() {
             "identifier" => self.text(function).map(|n| (n, CallForm::Bare, None)),
             // x.f() in Script, Rust and Python respectively.
@@ -617,6 +748,32 @@ impl<'a> Walk<'a> {
     }
 }
 
+/// `import type` and `export type`, including `type {` with no space.
+/// `import typeName` is a default value import, not a type import.
+fn is_type_keyword(text: &str, keyword: &str) -> bool {
+    let Some(rest) = text.trim_start().strip_prefix(keyword) else {
+        return false;
+    };
+    let Some(rest) = rest.trim_start().strip_prefix("type") else {
+        return false;
+    };
+    rest.starts_with(|c: char| c.is_whitespace() || c == '{' || c == '*')
+}
+
+fn script_import_kind(text: &str) -> ImportKind {
+    if is_type_keyword(text, "import") {
+        return ImportKind::Type;
+    }
+    let Some(rest) = text.trim_start().strip_prefix("import") else {
+        return ImportKind::Value;
+    };
+    if rest.trim_start().starts_with(['"', '\'', '`']) {
+        ImportKind::SideEffect
+    } else {
+        ImportKind::Value
+    }
+}
+
 fn range(node: Node) -> SourceRange {
     let (s, e) = (node.start_position(), node.end_position());
     // u32 is enough: a line or column past 4 billion is not source code.
@@ -690,6 +847,7 @@ mod tests {
         );
         assert_eq!(a.imports.len(), 1);
         assert_eq!(a.imports[0].source, "./x");
+        assert_eq!(a.imports[0].kind, ImportKind::Value);
         assert_eq!(a.parse_status, ParseStatus::Parsed);
         // `function top() {}` starts after `export `.
         assert_eq!(a.symbols[0].range.start_column, 8);
@@ -1055,5 +1213,44 @@ mod tests {
             assert!(!caps.call_resolution.is_empty());
         }
         assert!(!adapter_for("py").unwrap().capabilities().export_detection);
+    }
+
+    #[test]
+    fn classifies_script_import_forms() {
+        let a = analyze_as(
+            "a.ts",
+            "import { x } from './x';\n\
+             import type { T } from './t';\n\
+             import './side';\n\
+             export { y } from './y';\n\
+             export type { U } from './u';\n\
+             export * from './star';\n\
+             const a = import('./dyn');\n\
+             const b = import(name);\n\
+             const c = require('./c');\n\
+             const d = require(name);\n\
+             import e = require('./e');\n",
+        );
+        let got: Vec<_> = a
+            .imports
+            .iter()
+            .map(|i| (i.kind, i.source.as_str(), i.range.start_line))
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                (ImportKind::Value, "./x", 1),
+                (ImportKind::Type, "./t", 2),
+                (ImportKind::SideEffect, "./side", 3),
+                (ImportKind::Reexport, "./y", 4),
+                (ImportKind::Type, "./u", 5),
+                (ImportKind::Reexport, "./star", 6),
+                (ImportKind::Dynamic, "./dyn", 7),
+                (ImportKind::DynamicUnknown, "", 8),
+                (ImportKind::Require, "./c", 9),
+                (ImportKind::RequireUnknown, "", 10),
+                (ImportKind::Require, "./e", 11),
+            ]
+        );
     }
 }

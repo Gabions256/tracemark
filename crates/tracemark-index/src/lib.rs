@@ -5,6 +5,7 @@
 //! line, column), a status and a note saying why. Nothing here is observed
 //! at runtime: the strongest call status is `Inferred`.
 
+mod architecture;
 mod changes;
 mod guard;
 mod html;
@@ -22,6 +23,7 @@ use serde::Serialize;
 use tracemark_domain::{fnv1a_hex, Capabilities, Evidence, FileAnalysis};
 use tracemark_parser::LanguageAdapter;
 
+pub use architecture::{ArchitectureRelationship, ArchitectureReport, ArchitectureRule};
 pub use changes::{Change, ChangeReport, FileChange, SymbolChange};
 pub use guard::{GuardFile, GuardFinding, GuardMode, GuardReport};
 pub use html::render as render_html;
@@ -1898,15 +1900,13 @@ fn sibling(path: &Path, suffix: &str) -> PathBuf {
     path.with_file_name(name)
 }
 
-/// Resolves `./x` or `../x` from `importer` to an indexed file, trying the
-/// extensions and `index` files that Node and TypeScript try.
-fn resolve_script_import(
-    importer: &str,
-    source: &str,
-    files: &HashMap<String, i64>,
-) -> Option<i64> {
+/// Candidate project paths for a relative script specifier, in the order
+/// Node and TypeScript try. `None` when the specifier is not relative or
+/// would leave the project root. This does not read tsconfig paths,
+/// package exports or a TypeScript program.
+pub(crate) fn relative_script_candidates(importer: &str, source: &str) -> Option<Vec<String>> {
     if !source.starts_with('.') {
-        return None; // package import: outside the project
+        return None;
     }
     let mut parts: Vec<&str> = importer.split('/').collect();
     parts.pop();
@@ -1921,7 +1921,7 @@ fn resolve_script_import(
         }
     }
     let base = parts.join("/");
-    const EXTENSIONS: &[&str] = &["ts", "tsx", "js", "jsx", "mjs", "cjs"];
+    const EXTENSIONS: &[&str] = &["ts", "tsx", "js", "jsx", "mjs", "cjs", "mts", "cts"];
     let mut tries = vec![base.clone()];
     tries.extend(EXTENSIONS.iter().map(|e| format!("{base}.{e}")));
     tries.extend(EXTENSIONS.iter().map(|e| format!("{base}/index.{e}")));
@@ -1929,8 +1929,21 @@ fn resolve_script_import(
     if let Some(stem) = base.strip_suffix(".js") {
         tries.push(format!("{stem}.ts"));
         tries.push(format!("{stem}.tsx"));
+        tries.push(format!("{stem}.mts"));
+        tries.push(format!("{stem}.cts"));
     }
-    tries.iter().find_map(|path| files.get(path).copied())
+    Some(tries)
+}
+
+/// Resolves `./x` or `../x` from `importer` to an indexed file.
+fn resolve_script_import(
+    importer: &str,
+    source: &str,
+    files: &HashMap<String, i64>,
+) -> Option<i64> {
+    relative_script_candidates(importer, source)?
+        .iter()
+        .find_map(|path| files.get(path).copied())
 }
 
 #[cfg(test)]

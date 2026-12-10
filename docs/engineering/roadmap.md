@@ -20,7 +20,7 @@ The original phases are kept so later work can be found. The order below is the 
 | 0 Reconnaissance | Know what 0.5.0 actually is | Done for this session. Inventory: [capability-inventory.md](capability-inventory.md). |
 | 1 Code intelligence | Correct links, fresh index, corpus | **In progress.** Path-qualified Rust calls, stale-index refusal, corrupt-index rebuild, corpus tests. |
 | 2 AI change intelligence | Symbol-level diff against an explicit baseline | **Partial, already shipped in 0.2.0–0.3.0.** Working tree versus one commit. Two-commit compare is deferred. |
-| 3 Change guard and architecture guard | Policies the developer writes down | **Partial.** Change guard is on this branch. Architecture guard is still deferred. |
+| 3 Change guard and architecture guard | Policies the developer writes down | **Partial.** Change guard and architecture guard are on this branch. Test intelligence is still deferred. |
 | 4 Test intelligence | Which tests, then authorised execution | **Deferred.** `no-test-calls` is only a name heuristic. Execution must wait for an explicit permission model. |
 | 5 Evidence reports | One document a person can re-read | **Deferred** until change guard and test recommendations exist to put in it. Today's `report` and `review --json` stay. |
 | 6 MCP | Stable tools, bounded results, guidance | **Partial, shipped in 0.4.0.** This branch adds one sentence to the server instructions. Client compatibility with Claude Code and Codex was not re-tested. The spec directory also has schema dates this server does not advertise (2025-11-25, 2026-07-28). |
@@ -237,7 +237,7 @@ Kept from #21:
 - The review Action updates only a comment written by the account the token may act as. A login from `gh api user` is that account. `github-actions[bot]` is used only when the lookup is empty and the supplied token equals the workflow's automatic token. A custom token with an empty or invalid login does not update or create a comment. Another participant's comment that starts with the same marker is left in place. The selector is Python 3, which the runner and the ownership tests both need.
 - `description` and `repository` on `tracemark-domain`, `tracemark-parser` and `tracemark-index`.
 - The four reports under `docs/reports/`, with a note that they describe 0.5.0.
-- The JSX limit, which is still true: `<Card />` is not a call. `review` still does not check imports.
+- The JSX limit, which is still true: `<Card />` is not a call. Import boundaries are architecture guard, and only for relative JavaScript and TypeScript imports when the trusted policy has rules.
 
 Not kept from #21:
 
@@ -256,14 +256,17 @@ On this branch. The policy file is `.tracemark/policy.toml`, parsed in `tracemar
 2. The policy names allowed paths, protected paths, exclusions and explicit exceptions. A rename is evaluated on both paths. A protected path is not bypassed by an exclusion or by an allowed-path rule. Only an explicit exception in the trusted policy may override protection, and the policy file itself cannot be excepted. The same pattern text cannot be both allowed and protected.
 3. With no `--base`, the baseline is discovered from the committed policy (`baseline`, or `HEAD`). That discovery is not independent owner approval. A working-tree edit is a finding and is not applied. `--base` uses the policy at the commit you name and does not follow a different recorded name. The full commit id is `pinned`. Any other name is `supplied`.
 4. `mode = "warn"` is the default and exits 0. `mode = "enforce"` exits 3 when a violation exists and the baseline was pinned or supplied. A discovered baseline lists the findings and does not exit 3. That is not a claim that an in-scope change is correct. A policy file in Git does not prove a person approved it.
-5. `review`, the desktop review screen and `tracemark_guard` use the same decision. Architecture guard is the next block. It is not part of this change.
+5. `review`, the desktop review screen and `tracemark_guard` use the same decision.
 
 **B2 — Architecture guard**
 
-1. Use import edges the engine already stores. The first rules are TypeScript and JavaScript boundaries (for example "files under `src/ui` must not import `src/db`").
-2. Each finding names the rule, the import's file, line and column, and the evidence class already on that import (`StaticAnalysis` for a resolved relative import).
-3. Rust and Python imports are not resolved today. A rule about them is reported as not checked, with that limitation. It is not reported as passed.
-4. Tests: a violating import, an allowed import, an unresolved import that must not count as a pass, and a rule whose language the engine cannot check.
+On this branch. The rules are an `architecture` array in the same `.tracemark/policy.toml`. See ADR 0012. The index schema stays 5.
+
+1. Relative JavaScript and TypeScript imports are resolved with the candidates the index already uses. There is no second graph and no TypeScript compiler.
+2. Each row names the rule, the file, the line and column, the specifier, the resolved path when there is one, the evidence class, which copy was read (`both`, `index` or `working-tree`) and the comparison with the baseline (`introduced`, `existing`, `removed`, `uncertain`).
+3. An unresolved specifier is not a pass. `require()` is not checked. A backslash, a leading `/`, or a `:` in a specifier is incomplete, not a resolved miss. Rust and Python files that match a rule are `not-checked`. A policy with no architecture rules checks nothing, and the output says so. A symlink, including an ancestor directory, is not followed. A removal is confirmed only when the index and the working tree were both read or confirmed absent. Permission denied and other I/O errors are not absence. A non-UTF-8 path keeps `complete` false.
+4. A working-tree edit cannot drop a rule or add an exception. Only a newly introduced violation can block, and only when enforcement is applied. An existing violation stays visible.
+5. Tests cover permitted and restricted imports, overlapping rules, unresolved and dynamic imports, renames, deletions, baseline trust, malformed policy, unsupported languages, a staged violation with a clean working tree, a working-tree violation with a clean index, an unreadable file that must not count as a confirmed removal, `require()`, a backslash specifier, an ancestor directory symlink, a metadata error that is not confirmed absence, and a non-UTF-8 path that must not leave the check complete.
 
 **B3 — Test intelligence**
 

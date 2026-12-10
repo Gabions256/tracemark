@@ -88,7 +88,7 @@ fn import_alias_does_not_rename_the_call_target() {
 }
 
 #[test]
-fn reexport_is_not_recorded_as_a_resolved_import() {
+fn a_relative_reexport_is_a_resolved_import_and_the_call_stays_inferred() {
     let (_root, index) = scan(
         "reexport",
         &[
@@ -101,22 +101,21 @@ fn reexport_is_not_recorded_as_a_resolved_import() {
     );
     let report = index.report().unwrap();
     let mid = report.files.iter().find(|f| f.path == "mid.ts").unwrap();
-    assert!(
-        mid.imports.is_empty(),
-        "a re-export is not an import this engine resolves: {:?}",
-        mid.imports
-    );
+    assert_eq!(mid.imports.len(), 1);
+    assert_eq!(mid.imports[0].source, "./a");
+    assert_eq!(mid.imports[0].resolved_path.as_deref(), Some("a.ts"));
+    assert_eq!(mid.imports[0].evidence, Evidence::StaticAnalysis);
     let edge = &index
         .graph(Some("use"), Direction::Dependencies, 1)
         .unwrap()
         .edges[0];
-    // The call links because the name is unique, not because of the re-export.
+    // The call still links by the unique name. The re-export is not a type binding.
     assert_eq!(edge.status, "Inferred");
     assert!(edge.note.contains("name"));
 }
 
 #[test]
-fn dynamic_import_is_not_a_resolved_relationship() {
+fn a_dynamic_string_import_resolves_and_is_not_a_call_link() {
     let (_root, index) = scan(
         "dynamic",
         &[
@@ -129,14 +128,17 @@ fn dynamic_import_is_not_a_resolved_relationship() {
     );
     let report = index.report().unwrap();
     let caller = report.files.iter().find(|f| f.path == "caller.ts").unwrap();
-    assert!(caller.imports.is_empty());
+    assert_eq!(caller.imports.len(), 1);
+    assert_eq!(caller.imports[0].source, "./dep");
+    assert_eq!(caller.imports[0].resolved_path.as_deref(), Some("dep.ts"));
+    assert_eq!(caller.imports[0].evidence, Evidence::StaticAnalysis);
     let edges = index
         .graph(Some("caller"), Direction::Dependencies, 1)
         .unwrap()
         .edges;
     assert!(
         edges.iter().all(|edge| edge.to_id.is_none()),
-        "dynamic import must not be reported as a link to dep: {edges:?}"
+        "a dynamic import is not a call to dep: {edges:?}"
     );
     assert!(!index.find("dep").unwrap().is_empty());
 }

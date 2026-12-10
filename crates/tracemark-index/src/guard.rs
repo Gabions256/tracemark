@@ -12,6 +12,7 @@ use std::path::Path;
 use serde::Serialize;
 use tracemark_domain::Evidence;
 
+use crate::architecture::{self, ArchitectureReport};
 use crate::changes::{
     concealed_paths, diff_name_status, git_blob, is_ancestor, resolve_commit, untracked_paths,
     GitPath,
@@ -89,9 +90,13 @@ pub struct GuardReport {
     pub violations: usize,
     pub in_scope: usize,
     pub excluded: usize,
-    /// True only when enforcement was applied and a violation exists.
-    /// A discovered baseline does not set this, even when the policy says enforce.
+    /// True only when enforcement was applied and a change-guard violation
+    /// exists, or a newly introduced architecture violation exists.
+    /// A discovered baseline does not set this. An existing architecture
+    /// violation does not set this by itself.
     pub blocked: bool,
+    /// Import boundaries from the same trusted policy. Empty rules are not a pass.
+    pub architecture: ArchitectureReport,
     pub limitations: Vec<String>,
 }
 
@@ -327,6 +332,19 @@ fn evaluate(root: &Path, base: Option<&str>) -> Result<GuardReport> {
             }
         }
     }
+    let path_changes: Vec<architecture::PathChange> = changes
+        .values()
+        .map(|change| architecture::PathChange {
+            status: change.status,
+            path: change.path.clone(),
+            old_path: change.old_path.clone(),
+            staged: change.staged,
+        })
+        .collect();
+    let architecture = architecture::evaluate(root, &resolved.commit, policy, &path_changes)?;
+    limitations.push(format!("Architecture guard: {}.", architecture.summary()));
+    let blocked = (enforcement_applied && violations > 0)
+        || (enforcement_applied && architecture.introduced > 0);
     if resolved.trust == "supplied" {
         limitations.push(format!(
             "The caller supplied `{}`, which resolved to `{}`. That name is not an immutable commit id, and the id does not prove who created the policy.",
@@ -354,7 +372,8 @@ fn evaluate(root: &Path, base: Option<&str>) -> Result<GuardReport> {
         violations,
         in_scope,
         excluded,
-        blocked: enforcement_applied && violations > 0,
+        blocked,
+        architecture,
         limitations,
     })
 }

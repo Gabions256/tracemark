@@ -116,7 +116,7 @@ Every finding lists the call sites behind it, each with its evidence class.
 It is structure only. Tracemark does not run, build or test the code, and no AI is involved. "No rule flagged a risk" is not a statement that the change is correct, and the output says so every time.
 
 - `--markdown` prints a pull-request comment, `--json` the full data.
-- `--fail-on blocker|high|medium` exits with code 3 when such a finding exists, for CI. `review` also exits 3 when the trusted policy sets `enforce` and change guard found a violation.
+- `--fail-on blocker|high|medium` exits with code 3 when such a finding exists, for CI. `review` also exits 3 when the trusted policy sets `enforce` and change guard found a violation, or architecture guard found a newly introduced violation. An existing architecture violation is listed and does not by itself exit 3.
 
 ## Change guard
 
@@ -140,9 +140,51 @@ Patterns use `/`. `*` matches inside one path segment. `**` matches any number o
 
 A rename is judged on the old path and the new path. Two renames that share a destination and differ in source are both kept. Added, modified, deleted, renamed, copied, staged and untracked files are all listed. Patterns use `/`. On Windows, `\` is a separator. Elsewhere a backslash is part of the file name and is not turned into a directory. A path that is not valid UTF-8, or that contains a control character, is not treated as allowed. Gitignored untracked files other than the policy file are not listed. Untracked copies of the exact generated files `.tracemark/index.db` (and its journal, wal, shm and recovery lock) and `.tracemark/.gitignore` are omitted, unless a protected pattern matches them. A tracked change to those paths is reported. A nested file that only shares one of those names is not omitted. Git can hide a tracked file from the normal diff with assume-unchanged or skip-worktree. Those paths are reported as an incomplete check, not as a pass. This is not a filesystem sandbox or a complete activity monitor.
 
-A missing policy is a warning: nothing was authorised, and the command does not pretend the check passed. A malformed or unsupported policy at the baseline is an error, before any finding. A malformed policy that exists only in the working tree, with no baseline policy, is also an error. It is not treated as "no policy".
+A missing policy is a warning: nothing was authorised, and the command does not pretend the check passed. A malformed or unsupported policy at the baseline is an error, before any finding. A malformed policy that exists only in the working tree, with no baseline policy, is also an error. It is not treated as "no policy". A malformed edit of a valid baseline policy is a `policy-changed` finding. The working-tree copy is not applied.
 
-`--json` prints the files, the findings, the matched pattern, `baseline_trust` (`pinned`, `supplied` or `discovered`), `enforcement_applied`, and the evidence class `StaticAnalysis`. The text output says the same limits.
+`--json` prints the files, the findings, the matched pattern, `baseline_trust` (`pinned`, `supplied` or `discovered`), `enforcement_applied`, the architecture report, and the evidence class `StaticAnalysis`. The text output says the same limits.
+
+## Architecture guard
+
+Architecture guard uses the same policy file and the same baseline. It checks import boundaries. It does not use an AI model, and it does not decide that the software is correct or secure.
+
+Add an `architecture` array. Each rule is an inline table. Other TOML tables are still rejected. A policy with no `architecture` key, or with `architecture = []`, is not a successful architecture check: no import was checked.
+
+```toml
+architecture = [
+  { id = "ui-db", description = "Presentation must not import the database", severity = "high", from = "src/ui/**", to = "src/db/**" },
+  { id = "domain-infra", description = "Domain must not import infrastructure", severity = "medium", from = "src/domain/**", to = "src/infra/**", except_from = "src/domain/legacy/**" }
+]
+```
+
+`id` is a stable name, 1 to 64 letters, digits, `.`, `_` or `-`. `description` is plain text, up to 200 characters. `severity` is `high`, `medium` or `info`. `from` is the importer path. `to` is the resolved target path. Both use the same patterns as change guard. `except_from` and `except_to` are optional. An exception applies only when every exception pattern that is set matches. An exception has to be in the trusted baseline. A working-tree edit cannot add one, and it cannot delete a rule.
+
+What is checked:
+
+- Relative JavaScript and TypeScript imports, including `import type`, `import "./file"`, `export { name } from`, `export type { name } from` and `import("./file")` when the argument is a string.
+- The target is chosen by the same path candidates the index already uses: the written path, common extensions, `index.*`, and a `.js` specifier that points at a `.ts` file. That is static analysis of the path. It is not the TypeScript compiler.
+- A resolved target that matches `to`, from a file that matches `from`, is a violation. The finding names the rule, the file, the line and column, the specifier, the resolved path and the evidence class.
+
+What is not a pass:
+
+- A specifier that does not resolve, including package names, aliases and `tsconfig` paths. It is `unresolved`. It is not treated as a relationship that satisfied the rule.
+- `require("...")` and `import x = require("...")`. They are `not-checked`. They are not resolved, and they are not a silent pass. `require(expr)` without one string literal is `incomplete`.
+- A specifier that contains a backslash, starts with `/`, or contains `:`. That path form is unsupported. The row is `incomplete`, not `unresolved`.
+- `import(expr)` when the argument is not a string. The check is `incomplete`.
+- Rust and Python files. When a rule's `from` pattern matches one, the file is `not-checked`. It is not compliant.
+- A file outside every rule's `from` pattern. It is not listed.
+- A symlink, including when an ancestor directory is the link. The check does not follow it and does not read the target.
+- A file over 1 MiB, a file that is not UTF-8, or a file the parser cannot read. The check is `incomplete`. An index conflict stage is not read as a clean deletion.
+- A path the walk could not stat. Confirmed absence is only "not found". Permission denied, and any other I/O error, are unread evidence. They do not confirm that a baseline violation was removed.
+- A Git path that is not valid UTF-8. It is skipped, the report says so, and `complete` is false. That skip is not a pass. Change guard still treats a non-UTF-8 path in the diff as not allowed.
+
+The report status is one of `unconfigured`, `violated`, `unresolved`, `not-checked`, `incomplete` or `compliant`. `compliant` means the files that were checked had no current violation and no unresolved import. It is not proof that every import in the project was checked, and it is not proof the software is correct or secure.
+
+The index and the working tree are read separately. When a row comes from only one of them, the message names that copy. JSON also has `source`: `both`, `index` or `working-tree`. A staged violation is still reported when the working tree is clean. A working-tree violation is still reported when the index is clean.
+
+Each row also has a comparison: `introduced`, `existing`, `removed`, `uncertain`, `unchanged` or `new`. The key is the importer path (the path before a rename), the specifier and the import kind. The same specifier on a new line is the same edge. A resolved path that newly matches a rule is `introduced` even when the specifier text did not change. A pre-existing violation is listed and is not attributed to an unrelated edit. Only an introduced violation can make `enforce` exit 3, and only when the baseline was pinned or supplied. `removed` means both copies were read, or confirmed absent, and the baseline edge is gone from both. Confirmed absence is a missing path, not a permission error or another I/O failure. It is not proof the code is now correct. `uncertain` means a copy could not be read, so the removal is not confirmed. That row is `incomplete`, and it is not a pass. `uncertain` does not block.
+
+`tracemark review`, its Markdown and JSON, the desktop review screen and `tracemark_guard` show this same report. An introduced violation is also a review finding, at the rule's severity. An existing violation is a review finding at info, so the recommendation does not treat it as a new defect. The architecture report still keeps the rule's severity.
 
 ### On every pull request
 
@@ -187,8 +229,8 @@ Claude Desktop, Cursor and other clients that read an `mcpServers` config:
 | `tracemark_graph` | What a symbol calls, or what calls it, with file:line:column. |
 | `tracemark_explain` | The structure of one function and the limits of that evidence. |
 | `tracemark_changes` | What changed since a commit, and what it may affect. |
-| `tracemark_review` | Rule-based findings, the change-guard result, and a recommendation for the change. |
-| `tracemark_guard` | Allowed, protected, excluded and exception decisions from the trusted policy. |
+| `tracemark_review` | Rule-based findings, the change-guard result, the architecture-guard result, and a recommendation for the change. |
+| `tracemark_guard` | Allowed, protected, excluded, exception and architecture decisions from the trusted policy. |
 | `tracemark_scan` | Re-index and report counts and warnings. |
 
 - **Fresh answers:** every query tool rescans changed files first, so answers include the agent's own latest edits.
@@ -231,19 +273,19 @@ All adapters are syntax-only (Tree-sitter). None type-checks or runs code.
 
 - Rust calls written inside macros (`println!("{}", f())`, `assert!(g())`) are not seen at all: macro arguments are not parsed as code.
 - JSX such as `<Card />` is not read as a call. A React component used only in JSX shows no callers, which does not mean it is unused.
-- `review` does not check imports. Renaming or deleting a file whose importers still use the old path is not flagged.
+- Without architecture rules, `review` does not check imports. With rules, only relative JavaScript and TypeScript imports whose importer matches a rule are checked. A target that is gone from both the index and the working tree becomes unresolved. It is not described as a satisfied rule. `require()` is not resolved.
 - Rust `Self::f()` inside a function nested in a method is not linked, even though the method's `Self` is in scope for the compiler.
 - A freshness check and the query after it are separate. A file saved in that gap is not in the answer. The same is true of an edit that lands while a scan is reading other files, and of an ignore-file edit after the check has passed.
 - Index files under `.tracemark` are refused when they are symbolic links. A link swapped in after that check, and a recovery lock removed by name after its identity check, are races this build does not close. Two processes can both fail to replace one damaged file while the other still has it open; the next open recovers it. Advisory locks can also fail to exclude other machines on some network filesystems. This is not absolute filesystem isolation.
 - Python `K()` is not linked to class `K`: it stays `Unresolved`. A generic call written `f::<T>()` and computed callees are not recorded. `Type::<T>::f()` is recorded.
-- No Rust or Python import resolution. No `require()`, CommonJS exports, re-exports or TypeScript path aliases. An import alias (`import { helper as h }`) does not rename call targets, so `h()` stays unresolved.
+- No Rust or Python import resolution. `require()` is recorded and architecture guard reports it as not checked. It is not resolved to a file. CommonJS `exports`, `tsconfig` paths and package exports are not resolved. A relative `export { name } from` is recorded and resolved with the same path rule as `import`. An import alias (`import { helper as h }`) does not rename call targets, so `h()` stays unresolved.
 - A resolved import does not choose between two functions of the same name. The import can point at one file while the call stays `Unresolved` because the name is ambiguous.
 - No type references, inheritance, or data flow.
 - No documentation comments.
 - Symbol ids change when a file is moved or a symbol is renamed. They survive edits inside the file.
 - Winget manifests are in the repository but not submitted. No crates.io package yet ([packaging](packaging/README.md)). Binaries are not code-signed, and there is no Linux ARM or Windows ARM build.
 - No AI explanations. Nothing records runtime behaviour, test results or coverage. `no-test-calls` only notices a direct call by name from a test file.
-- Change guard does not check imports, and it does not decide whether an in-scope edit is correct. Architecture rules are not configurable yet. A discovered baseline is not owner approval. Pass `--base` with the commit the owner authorised to judge commits that may have moved the branch, the policy, or the recorded baseline. A commit id still does not prove who created it. Patterns are case-sensitive, so on a case-insensitive filesystem two names that differ only by case can be different patterns. Gitignored untracked files, other than the policy file, are not listed. assume-unchanged and skip-worktree paths are an incomplete check. Change guard is not a filesystem sandbox.
+- Change guard does not decide whether an in-scope edit is correct. Architecture guard does not decide whether the software is correct or secure. A discovered baseline is not owner approval. Pass `--base` with the commit the owner authorised to judge commits that may have moved the branch, the policy, or the recorded baseline. A commit id still does not prove who created it. Patterns are case-sensitive, so on a case-insensitive filesystem two names that differ only by case can be different patterns. Gitignored untracked files, other than the policy file, are not listed. assume-unchanged and skip-worktree paths are an incomplete check. Neither check is a filesystem sandbox. Package imports, aliases and Rust or Python imports are not architectural passes.
 
 Where the work stands, and what comes next, is in [docs/engineering/roadmap.md](docs/engineering/roadmap.md).
 

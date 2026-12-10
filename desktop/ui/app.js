@@ -266,6 +266,25 @@ function renderReview(review) {
       ? `Change guard: policy version ${guard.version}, ${guard.mode}, baseline trust ${trust}, ${applied}, ${guard.violations} violation(s), ${guard.in_scope} in scope. A path inside the allowed scope is not proof the change is correct. A discovered baseline is not independent owner approval.`
       : `Change guard: no trusted policy at this baseline, so nothing was authorised. This is not a pass. Baseline trust: ${trust}.`;
     parts.push(el("p", { class: "muted", text: line }));
+    const arch = guard.architecture;
+    if (arch) {
+      const archLine = arch.configured
+        ? `Architecture guard: ${arch.status}. ${arch.introduced} introduced, ${arch.existing} existing, ${arch.removed} removed, ${arch.unresolved + (arch.unresolved_omitted || 0)} unresolved, ${arch.not_checked} not checked, ${arch.incomplete} incomplete. A passing rule is not proof the software is correct or secure. No violation does not mean every import was checked.`
+        : `Architecture guard: no architecture rules in the trusted policy. No import was checked. This is not a pass.`;
+      parts.push(el("p", { class: "muted", text: archLine }));
+      const rows = (arch.relationships || []).filter((row) => row.status !== "compliant").slice(0, 12);
+      if (rows.length) {
+        parts.push(el("ul", { class: "findings" }, ...rows.map((row) => {
+          const where = row.line > 0 ? `${row.path}:${row.line}:${row.column}` : row.path;
+          return el("li", { class: "finding" },
+            el("div", { class: "finding-head" },
+              el("span", { class: "pill", text: row.status }),
+              row.rule_id ? el("code", { class: "rule", text: row.rule_id }) : null),
+            el("p", { text: row.message }),
+            el("code", { class: "loc", text: where }));
+        })));
+      }
+    }
   }
   if (review.findings.length) {
     parts.push(el("ul", { class: "findings" }, ...review.findings.map((f) => {

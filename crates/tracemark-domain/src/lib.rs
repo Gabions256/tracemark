@@ -95,10 +95,53 @@ pub struct Symbol {
     pub range: SourceRange,
 }
 
+/// How a script import was written. This is syntax, not a resolved module.
+/// Rust `use` and Python `import` stay [`ImportKind::Value`] because those
+/// adapters do not classify the statement further.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum ImportKind {
+    /// `import x from` or `import { x } from`.
+    #[default]
+    Value,
+    /// `import './x'`.
+    SideEffect,
+    /// `import type` or `export type ... from`.
+    Type,
+    /// `export { x } from` or `export * from`. A value re-export.
+    Reexport,
+    /// `import('./x')` when the argument is a string literal.
+    Dynamic,
+    /// `import(expr)` when the argument is not a string literal.
+    DynamicUnknown,
+    /// `require("...")` or `import x = require("...")`. Not a resolved module.
+    Require,
+    /// `require(expr)` when the argument is not one string literal.
+    RequireUnknown,
+}
+
+impl ImportKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Value => "value",
+            Self::SideEffect => "side-effect",
+            Self::Type => "type",
+            Self::Reexport => "reexport",
+            Self::Dynamic => "dynamic",
+            Self::DynamicUnknown => "dynamic-unknown",
+            Self::Require => "require",
+            Self::RequireUnknown => "require-unknown",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Import {
     /// Module specifier exactly as written, without quotes. Not resolved.
     pub source: String,
+    /// Syntax of the statement. Absent in older JSON, which means a value import.
+    #[serde(default)]
+    pub kind: ImportKind,
     pub range: SourceRange,
 }
 

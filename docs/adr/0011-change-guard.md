@@ -13,7 +13,7 @@ The change list already comes from git (`changes.rs`, ADR 0004). A second diff i
 ## Decision
 
 1. The policy file is `.tracemark/policy.toml`. It is parsed in `tracemark-index` (`policy.rs`). The CLI, the review screen and the MCP tool `tracemark_guard` print the same result. They do not parse the file themselves.
-2. This build reads version 1 only. The file is a TOML subset: assignments, double-quoted strings, integers and arrays of strings, plus `#` comments. Tables, single quotes, unknown keys, duplicate keys and unsupported globs are errors. There is no new TOML crate. A file this parser does not understand is not treated as an empty allow-list.
+2. This build reads version 1 only. The file is a TOML subset: assignments, double-quoted strings, integers, arrays of strings, and an `architecture` array of inline tables (ADR 0012), plus `#` comments. Other tables, single quotes, unknown keys, duplicate keys and unsupported globs are errors. There is no new TOML crate. A file this parser does not understand is not treated as an empty allow-list or as a passed architecture check.
 3. Keys are `version`, `mode` (`warn` or `enforce`, default `warn`), `baseline` (a git ref, default `HEAD`), `allowed`, `protected`, `exclude` and `exceptions`. The same pattern text cannot sit in more than one of `allowed`, `protected` and `exclude`. Different patterns may overlap. A protected match wins over an exclusion and over an allowed path. Only `exceptions` can override protection, and an exception that matches the policy path is rejected.
 4. The rules are the policy blob at the baseline commit (`git cat-file`). The working-tree bytes are compared with that blob and reported. They are not applied.
 5. `tracemark guard` with no `--base` discovers the baseline. It reads the policy at `HEAD`. If that file names `baseline`, the named commit must be `HEAD` or an ancestor, the policy at that commit must exist, and that policy must confirm the same commit. Otherwise the command errors. It does not fall back to the policy at `HEAD`. Discovery is labelled `discovered`. It is not independent owner approval. A policy file in Git does not prove a person approved it, and a commit id does not prove who created it.
@@ -41,6 +41,6 @@ The change list already comes from git (`changes.rs`, ADR 0004). A second diff i
 
 ## When to revisit
 
-- When architecture rules need a second file or a second section, extend this policy rather than adding a parallel parser.
+- Architecture rules now live in this file. See ADR 0012. A second policy file would be a new decision.
 - If a real policy needs more than 500 patterns, or globs other than `*` and `**`, raise the limit in the same change as the tests.
 - If review should follow the recorded baseline instead of the compare commit, that is a separate decision. Today the two commands differ on purpose.

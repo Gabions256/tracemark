@@ -475,10 +475,80 @@ pub(crate) fn is_ancestor(root: &Path, ancestor: &str, descendant: &str) -> Resu
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TreeEntry {
+    pub path: GitPath,
+    /// A git symlink (`120000`). The blob is the link text, not file contents.
+    pub symlink: bool,
+}
+
+/// Every file git has at `commit`. Symlinks are marked and not followed.
+pub(crate) fn list_tree(root: &Path, commit: &str) -> Result<Vec<TreeEntry>> {
+    let out = git(root, &["ls-tree", "-z", "-r", commit])?;
+    let mut entries = Vec::new();
+    for part in out.split(|byte| *byte == 0).filter(|part| !part.is_empty()) {
+        let Some(tab) = part.iter().position(|byte| *byte == b'\t') else {
+            return Err(Error("unexpected git ls-tree output".into()));
+        };
+        let meta = std::str::from_utf8(&part[..tab]).unwrap_or("");
+        let mode = meta.split(' ').next().unwrap_or("");
+        if mode == "160000" {
+            continue;
+        }
+        entries.push(TreeEntry {
+            path: decode_git_path(&part[tab + 1..]),
+            symlink: mode == "120000",
+        });
+    }
+    Ok(entries)
+}
+
+/// One stage-0 index entry. A symlink is the link itself, not its target.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct IndexEntry {
+    pub path: GitPath,
+    pub symlink: bool,
+}
+
+/// Stage-0 paths in the index. Conflict stages are not entries. Their paths
+/// are returned so a caller can refuse to treat that gap as a clean deletion.
+pub(crate) fn list_index_entries(root: &Path) -> Result<(Vec<IndexEntry>, Vec<GitPath>)> {
+    let out = git(root, &["ls-files", "-z", "-s", "--"])?;
+    let mut entries = Vec::new();
+    let mut conflicts = Vec::new();
+    for part in out.split(|byte| *byte == 0).filter(|part| !part.is_empty()) {
+        let Some(tab) = part.iter().position(|byte| *byte == b'\t') else {
+            return Err(Error("unexpected git ls-files output".into()));
+        };
+        let meta = std::str::from_utf8(&part[..tab]).unwrap_or("");
+        let mut fields = meta.split(' ');
+        let mode = fields.next().unwrap_or("");
+        let _object = fields.next();
+        let stage = fields.next().unwrap_or("0");
+        if stage != "0" {
+            conflicts.push(decode_git_path(&part[tab + 1..]));
+            continue;
+        }
+        entries.push(IndexEntry {
+            path: decode_git_path(&part[tab + 1..]),
+            symlink: mode == "120000",
+        });
+    }
+    Ok((entries, conflicts))
+}
+
 pub(crate) fn git_blob(root: &Path, commit: &str, path: &str) -> Result<Option<Vec<u8>>> {
-    let spec = format!("{commit}:./{path}");
+    blob_at(root, &format!("{commit}:./{path}"))
+}
+
+/// The staged blob for `path` (`:./path`), not the working-tree bytes.
+pub(crate) fn index_blob(root: &Path, path: &str) -> Result<Option<Vec<u8>>> {
+    blob_at(root, &format!(":./{path}"))
+}
+
+fn blob_at(root: &Path, spec: &str) -> Result<Option<Vec<u8>>> {
     let output = git_command(root)
-        .args(["cat-file", "blob", &spec])
+        .args(["cat-file", "blob", spec])
         .output()
         .map_err(|e| Error(format!("cannot run git: {e}")))?;
     if output.status.success() {
