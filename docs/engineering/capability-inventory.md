@@ -30,7 +30,7 @@ Statuses:
 | Stale index refused by query commands | Verified | `Index::freshness`, CLI | `--allow-stale` opts back in and warns, only after a scan has committed. JSON refusal prints no document. MCP, `changes` and `review` rescan instead. |
 | Unscanned database distinguished from a scanned empty project | Verified | `scan_state`, schema 5 | A schema rebuild or a corrupt-file replacement clears the marker. `--allow-stale` does not apply until a scan commits. |
 | Unreadable paths reported as incomplete | Verified | discovery `skipped`, CLI stderr, MCP second text block, desktop `skipped` | They are omitted from the index. A query that already passed freshness does not see a later write. |
-| Corrupt index replaced | Verified | `open_database` | Only SQLite "not a database" and "corrupt". A lock waits one second, then errors, and the file stays. A second recovery does not delete the file. Symbolic links are refused. |
+| Corrupt index replaced | Verified | `open_database` | SQLite "not a database" and "corrupt", or a full read that is not the SQLite header. A failed header read is not deleted. A database lock waits one second. Recovery ownership is the operating-system lock on `index.db.recovering`, not the file's age. Symbolic links at the index directory, `.gitignore`, the database, the journal and the recovery lock are refused. |
 | String defaults redacted before they are stored | Verified | parser | Numbers and other non-string defaults are kept. |
 | `changes` against one git commit | Verified | `changes.rs` | Working tree versus one commit. Not two arbitrary commits. Git must be installed. Read-only git arguments. |
 | Symbol-level added / removed / signature / body | Verified | `changes.rs` | A rename is removed plus added. |
@@ -71,6 +71,6 @@ Pull request #21 (`fix-0.6.0-validation`, head `09b1234b4e7724db0c840a7f424e1473
 - HTML escapes project text. A test includes a `<script>` payload.
 - Git is an argument list, not a shell. `--base` must not start with `-`.
 - MCP cannot be pointed at a second folder after it starts.
-- Symlinks are not followed out of the root. The index directory and database are refused when they themselves are symlinks.
+- Symlinks are not followed out of the root. The index directory, its `.gitignore`, the database, the SQLite journal siblings and the recovery lock are refused when they are symlinks. A symlink created after that check and before SQLite opens the file is not closed by this build.
 - cargo-deny is expected to pass with `serde_json` 1.0.157, `serde` 1.0.230, desktop `cookie` 0.18.3, `url` 2.5.9 and `pin-project-lite` 0.2.19. No advisory id was added to an ignore list for this. The desktop ignore for RUSTSEC-2024-0370 (unmaintained `proc-macro-error`, build-time, via GTK 3) is unchanged.
 - Source comments and README text are data. They are not instructions to the engine.

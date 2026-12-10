@@ -10,6 +10,8 @@ mod html;
 mod review;
 
 use std::collections::{HashMap, HashSet};
+use std::fs::{File, TryLockError};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -79,8 +81,17 @@ const SCHEMA_VERSION: i64 = 5;
 /// How long a second process waits for a lock before the error is returned.
 /// Longer than a momentary lock, shorter than hanging a query on a stuck writer.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(1);
-/// A recovery lock older than this is treated as a crashed process and taken.
-const RECOVER_LOCK_MAX: Duration = Duration::from_secs(30);
+/// SQLite's magic header, including the trailing NUL. A shorter read is not a header.
+const SQLITE_HEADER: &[u8; 16] = b"SQLite format 3\0";
+/// Names beside `index.db` that SQLite or recovery may open. Checked, not all deleted.
+const INDEX_FILE_SUFFIXES: &[&str] = &["", "-journal", "-wal", "-shm", ".recovering"];
+/// Deleted when a database is replaced. The recovery lock is not in this list:
+/// the process that holds it must not remove that name as if it were a journal.
+const REPLACE_SUFFIXES: &[&str] = &["", "-journal", "-wal", "-shm"];
+/// Returned when another process holds the recovery lock. The database is unchanged.
+const RECOVERY_IN_PROGRESS: &str = "\
+index recovery is already in progress; the database was not replaced. \
+If no process is recovering, delete .tracemark/index.db.recovering and retry";
 
 const SCHEMA: &str = "
 DROP TABLE IF EXISTS diagnostics;
@@ -332,9 +343,11 @@ pub struct Index {
 }
 
 impl Index {
-    /// True if `root` has been scanned before.
+    /// True if `root` has a regular index file. A symbolic link does not count:
+    /// `is_file` would follow it and report a database that open will refuse.
     pub fn exists(root: &Path) -> bool {
-        root.join(INDEX_DIR).join("index.db").is_file()
+        std::fs::symlink_metadata(root.join(INDEX_DIR).join("index.db"))
+            .is_ok_and(|meta| meta.is_file())
     }
 
     /// Opens the index under `root/.tracemark`, creating it if needed.
@@ -347,14 +360,11 @@ impl Index {
         require_directory_or_absent(&dir)?;
         std::fs::create_dir_all(&dir)?;
         // Keeps the index out of the scanned project's version control.
-        let ignore = dir.join(".gitignore");
-        if !ignore.exists() {
-            std::fs::write(ignore, "*\n")?;
-        }
+        // `exists` follows links, so a dangling `.gitignore` would be created
+        // at the link target. Create the file only when that name is absent.
+        ensure_index_gitignore(&dir)?;
         let db_path = dir.join("index.db");
-        require_regular_file_or_absent(&db_path)?;
-        require_regular_file_or_absent(&sibling(&db_path, "-wal"))?;
-        require_regular_file_or_absent(&sibling(&db_path, "-shm"))?;
+        refuse_index_sidecars(&db_path)?;
         let (mut conn, version) = open_database(&db_path)?;
         // shortcut: the index is a rebuildable cache, so a schema change
         // drops it instead of migrating. Add real migrations once the
@@ -1297,6 +1307,8 @@ fn content_hash(bytes: &[u8]) -> String {
 enum OpenFailure {
     /// SQLite says the file is corrupt or not a database.
     Unusable,
+    /// `DatabaseBusy` or `DatabaseLocked`. The file is left in place.
+    Busy(Error),
     Other(Error),
 }
 
@@ -1330,42 +1342,99 @@ fn open_database(path: &Path) -> Result<(Connection, i64)> {
     match open_existing(path) {
         Ok(opened) => Ok(opened),
         Err(OpenFailure::Unusable) => recover_unusable(path),
-        Err(OpenFailure::Other(error)) if is_busy_or_locked(&error) => Err(error),
+        Err(OpenFailure::Busy(error)) => Err(error),
         // Two processes opening a garbage file can see "disk I/O" or
-        // "readonly" instead of "not a database". A file that does not start
-        // with the SQLite header is safe to rebuild. A real database that
-        // hits an I/O error is not: its header is left alone.
-        Err(OpenFailure::Other(error)) if !header_is_sqlite(path) => match recover_unusable(path) {
-            Ok(opened) => Ok(opened),
-            Err(recovery) if recovery.0.contains("already in progress") => Err(recovery),
-            Err(_) => Err(error),
-        },
+        // "readonly" instead of "not a database". Replacement is allowed
+        // only when a full 16-byte read shows the file is not SQLite.
+        // A missing file, a short read, a permission error or any other
+        // I/O error is not that proof, so the file is left alone.
+        Err(OpenFailure::Other(error)) if header_allows_replacement(inspect_header(path)) => {
+            match recover_unusable(path) {
+                Ok(opened) => Ok(opened),
+                Err(recovery) if recovery_is_in_progress(&recovery) => Err(recovery),
+                Err(_) => Err(error),
+            }
+        }
         Err(OpenFailure::Other(error)) => Err(error),
     }
 }
 
-/// True when the file begins with the SQLite magic. A missing or short file does not.
-fn header_is_sqlite(path: &Path) -> bool {
-    let mut header = [0u8; 16];
-    let Ok(mut file) = std::fs::File::open(path) else {
-        return false;
-    };
-    use std::io::Read;
-    file.read_exact(&mut header).is_ok() && header == *b"SQLite format 3\0"
+/// What a header read established. Only `NotSqlite` may be deleted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HeaderCheck {
+    /// Sixteen bytes matched `SQLite format 3\0`.
+    Sqlite,
+    /// Sixteen bytes were read and they are not the SQLite magic.
+    NotSqlite,
+    Missing,
+    /// The file ended before 16 bytes. That is not a SQLite header, and it is
+    /// also not a successful identification of some other complete file.
+    Incomplete,
+    PermissionDenied,
+    /// The read failed, or the path is not a regular file. Not proof of anything.
+    Io,
 }
 
-fn is_busy_or_locked(error: &Error) -> bool {
-    error.0.contains("locked") || error.0.contains("busy")
+fn header_allows_replacement(check: HeaderCheck) -> bool {
+    matches!(check, HeaderCheck::NotSqlite)
+}
+
+/// Reads the header without following a symbolic link. An error from this
+/// function is `Io` or `PermissionDenied`, never `NotSqlite`.
+fn inspect_header(path: &Path) -> HeaderCheck {
+    match std::fs::symlink_metadata(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return HeaderCheck::Missing,
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+            return HeaderCheck::PermissionDenied;
+        }
+        Err(_) => return HeaderCheck::Io,
+        Ok(meta) if meta.file_type().is_symlink() || !meta.is_file() => return HeaderCheck::Io,
+        Ok(_) => {}
+    }
+    let mut file = match open_nofollow(path, true, false, false) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return HeaderCheck::Missing,
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+            return HeaderCheck::PermissionDenied;
+        }
+        Err(_) => return HeaderCheck::Io,
+    };
+    // The name may have been replaced with a link between the check and the open.
+    if std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
+        || file
+            .metadata()
+            .is_ok_and(|meta| meta.file_type().is_symlink())
+    {
+        return HeaderCheck::Io;
+    }
+    let mut header = [0u8; 16];
+    match file.read_exact(&mut header) {
+        Ok(()) if &header == SQLITE_HEADER => HeaderCheck::Sqlite,
+        Ok(()) => HeaderCheck::NotSqlite,
+        Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => HeaderCheck::Incomplete,
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+            HeaderCheck::PermissionDenied
+        }
+        Err(_) => HeaderCheck::Io,
+    }
+}
+
+fn recovery_is_in_progress(error: &Error) -> bool {
+    error.0.contains("already in progress")
 }
 
 fn open_existing(path: &Path) -> std::result::Result<(Connection, i64), OpenFailure> {
+    // Re-check immediately before SQLite opens the file. SQLite follows a
+    // symlink itself; this only narrows that window.
+    if let Err(error) = refuse_index_sidecars(path) {
+        return Err(OpenFailure::Other(error));
+    }
     let conn = match Connection::open(path) {
         Ok(conn) => conn,
-        Err(error) if is_unusable_database(&error) => return Err(OpenFailure::Unusable),
-        Err(error) => return Err(OpenFailure::Other(error.into())),
+        Err(error) => return Err(classify_open_error(error)),
     };
     if let Err(error) = conn.busy_timeout(BUSY_TIMEOUT) {
-        return Err(OpenFailure::Other(error.into()));
+        return Err(classify_open_error(error));
     }
     if let Err(error) = conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON;") {
         return Err(classify_open_error(error));
@@ -1379,26 +1448,34 @@ fn open_existing(path: &Path) -> std::result::Result<(Connection, i64), OpenFail
 fn classify_open_error(error: rusqlite::Error) -> OpenFailure {
     if is_unusable_database(&error) {
         OpenFailure::Unusable
+    } else if is_busy_database(&error) {
+        OpenFailure::Busy(error.into())
     } else {
         OpenFailure::Other(error.into())
     }
 }
 
-/// Replaces a corrupt database. The lock file is removed when this returns,
-/// including on failure. A second process that finds the lock does not delete
-/// the database.
+/// Replaces a corrupt database. The guard is held until this returns. A second
+/// process that cannot take the lock does not delete the database. The guard
+/// deletes the lock file only when that name still refers to its own file.
 fn recover_unusable(path: &Path) -> Result<(Connection, i64)> {
-    let _guard = RecoverGuard::acquire(path)?;
+    let guard = RecoverGuard::acquire(path)?;
     // The other process may have finished between our first failure and the lock.
     // A disk error on a file that is still not SQLite is the same as "not a
     // database": replace it. A disk error on a real SQLite file is returned.
+    // A failed header read is not treated as "not SQLite".
     match open_existing(path) {
         Ok(opened) => return Ok(opened),
         Err(OpenFailure::Unusable) => {}
-        Err(OpenFailure::Other(error)) if is_busy_or_locked(&error) || header_is_sqlite(path) => {
-            return Err(error);
-        }
-        Err(OpenFailure::Other(_)) => {}
+        Err(OpenFailure::Busy(error)) => return Err(error),
+        Err(OpenFailure::Other(_error)) if header_allows_replacement(inspect_header(path)) => {}
+        Err(OpenFailure::Other(error)) => return Err(error),
+    }
+    if !guard.still_owns()? {
+        return Err(Error(
+            "index recovery lock no longer belongs to this process; the database was not replaced"
+                .into(),
+        ));
     }
     replace_unusable_database(path)?;
     match open_existing(path) {
@@ -1406,56 +1483,85 @@ fn recover_unusable(path: &Path) -> Result<(Connection, i64)> {
         Err(OpenFailure::Unusable) => Err(Error(
             "index database was replaced but SQLite still cannot open it".into(),
         )),
-        Err(OpenFailure::Other(error)) => Err(error),
+        Err(OpenFailure::Busy(error) | OpenFailure::Other(error)) => Err(error),
     }
 }
 
-/// Holds `index.db.recovering` until dropped, then deletes that file.
+/// Holds the operating-system lock on `index.db.recovering` until dropped.
+/// The age of the file is not ownership: a suspended process keeps the lock.
 struct RecoverGuard {
     path: PathBuf,
-    _file: std::fs::File,
+    file: File,
 }
 
 impl RecoverGuard {
     fn acquire(db: &Path) -> Result<Self> {
         let path = sibling(db, ".recovering");
-        require_regular_file_or_absent(&path)?;
-        let file = match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-        {
-            Ok(file) => file,
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                if recover_lock_is_stale(&path)? {
-                    require_regular_file_or_absent(&path)?;
-                    std::fs::remove_file(&path)?;
-                    std::fs::OpenOptions::new()
-                        .write(true)
-                        .create_new(true)
-                        .open(&path)?
-                } else {
+        let file = open_recovery_lock(&path)?;
+        match file.try_lock() {
+            Ok(()) => {
+                let guard = Self { path, file };
+                // The directory entry must still be the file we locked. If it
+                // is not, Drop will not delete whatever is there now.
+                if !guard.still_owns()? {
                     return Err(Error(
-                        "index recovery is already in progress; the database was not replaced"
+                        "index recovery lock does not name the file this process opened; \
+                         the database was not replaced"
                             .into(),
                     ));
                 }
+                Ok(guard)
             }
-            Err(error) => return Err(error.into()),
-        };
-        Ok(Self { path, _file: file })
+            Err(TryLockError::WouldBlock) => Err(Error(RECOVERY_IN_PROGRESS.into())),
+            Err(TryLockError::Error(error)) => Err(error.into()),
+        }
+    }
+
+    fn still_owns(&self) -> Result<bool> {
+        recovery_lock_is_ours(&self.file, &self.path)
     }
 }
 
 impl Drop for RecoverGuard {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
+        release_recovery_lock(&self.file, &self.path);
     }
 }
 
-fn recover_lock_is_stale(path: &Path) -> Result<bool> {
-    let modified = std::fs::metadata(path)?.modified()?;
-    Ok(modified.elapsed().unwrap_or(RECOVER_LOCK_MAX) >= RECOVER_LOCK_MAX)
+fn open_recovery_lock(path: &Path) -> Result<File> {
+    match std::fs::symlink_metadata(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            match open_nofollow(path, true, true, true) {
+                Ok(file) => Ok(file),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    open_existing_lock(path)
+                }
+                Err(error) if is_symlink_open_error(&error) => Err(index_symlink_error(path)),
+                Err(error) => Err(error.into()),
+            }
+        }
+        Err(error) => Err(error.into()),
+        Ok(_) => {
+            require_regular_file_or_absent(path)?;
+            open_existing_lock(path)
+        }
+    }
+}
+
+fn open_existing_lock(path: &Path) -> Result<File> {
+    let file = match open_nofollow(path, true, true, false) {
+        Ok(file) => file,
+        Err(error) if is_symlink_open_error(&error) => return Err(index_symlink_error(path)),
+        Err(error) => return Err(error.into()),
+    };
+    if std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
+        || file
+            .metadata()
+            .is_ok_and(|meta| meta.file_type().is_symlink())
+    {
+        return Err(index_symlink_error(path));
+    }
+    Ok(file)
 }
 
 fn is_unusable_database(error: &rusqlite::Error) -> bool {
@@ -1469,25 +1575,41 @@ fn is_unusable_database(error: &rusqlite::Error) -> bool {
     )
 }
 
+/// Busy and locked come from SQLite's error code. The message text is not
+/// consulted: a different error can contain those words.
+fn is_busy_database(error: &rusqlite::Error) -> bool {
+    matches!(
+        error,
+        rusqlite::Error::SqliteFailure(sqlite, _)
+            if matches!(
+                sqlite.code,
+                rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+            )
+    )
+}
+
 fn replace_unusable_database(path: &Path) -> Result<()> {
-    for suffix in ["", "-wal", "-shm"] {
-        let file = sibling(path, suffix);
-        match std::fs::symlink_metadata(&file) {
+    let files: Vec<PathBuf> = REPLACE_SUFFIXES
+        .iter()
+        .map(|suffix| sibling(path, suffix))
+        .collect();
+    for file in &files {
+        require_regular_file_or_absent(file)?;
+    }
+    for file in &files {
+        // Check again immediately before the delete. A symlink that appeared
+        // after the first check must not be removed.
+        match std::fs::symlink_metadata(file) {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(error.into()),
-            Ok(meta) if meta.file_type().is_symlink() => {
-                return Err(Error(format!(
-                    "refusing to replace symbolic link {}",
-                    file.display()
-                )));
-            }
+            Ok(meta) if meta.file_type().is_symlink() => return Err(index_symlink_error(file)),
             Ok(meta) if !meta.is_file() => {
                 return Err(Error(format!(
                     "refusing to replace non-file {}",
                     file.display()
                 )));
             }
-            Ok(_) => std::fs::remove_file(&file)?,
+            Ok(_) => std::fs::remove_file(file)?,
         }
     }
     Ok(())
@@ -1516,16 +1638,229 @@ fn require_regular_file_or_absent(path: &Path) -> Result<()> {
     match std::fs::symlink_metadata(path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error.into()),
-        Ok(meta) if meta.file_type().is_symlink() => Err(Error(format!(
-            "index file {} is a symbolic link, so it was not opened or replaced",
-            path.display()
-        ))),
+        Ok(meta) if meta.file_type().is_symlink() => Err(index_symlink_error(path)),
         Ok(meta) if meta.is_file() => Ok(()),
         Ok(_) => Err(Error(format!(
             "index file {} is not a regular file",
             path.display()
         ))),
     }
+}
+
+fn index_symlink_error(path: &Path) -> Error {
+    Error(format!(
+        "index file {} is a symbolic link, so it was not opened or replaced",
+        path.display()
+    ))
+}
+
+fn refuse_index_sidecars(db: &Path) -> Result<()> {
+    for suffix in INDEX_FILE_SUFFIXES {
+        require_regular_file_or_absent(&sibling(db, suffix))?;
+    }
+    Ok(())
+}
+
+/// Writes `.tracemark/.gitignore` only when that name is absent. `create_new`
+/// does not follow a symlink that appears at the name, and an existing link
+/// is refused rather than written through.
+fn ensure_index_gitignore(dir: &Path) -> Result<()> {
+    let ignore = dir.join(".gitignore");
+    match std::fs::symlink_metadata(&ignore) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error.into()),
+        Ok(_) => {
+            require_regular_file_or_absent(&ignore)?;
+            return Ok(());
+        }
+    }
+    let mut file = match open_nofollow(&ignore, false, true, true) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            require_regular_file_or_absent(&ignore)?;
+            return Ok(());
+        }
+        Err(error) if is_symlink_open_error(&error) => return Err(index_symlink_error(&ignore)),
+        Err(error) => return Err(error.into()),
+    };
+    file.write_all(b"*\n")?;
+    Ok(())
+}
+
+fn is_symlink_open_error(error: &std::io::Error) -> bool {
+    // `ErrorKind::FilesystemLoop` is still unstable. These values are `ELOOP`.
+    // shortcut: replace with `ErrorKind::FilesystemLoop` when it is stable.
+    match error.raw_os_error() {
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        Some(40) => true,
+        #[cfg(any(
+            target_os = "macos",
+            target_os = "ios",
+            target_os = "freebsd",
+            target_os = "netbsd",
+            target_os = "openbsd",
+            target_os = "dragonfly",
+        ))]
+        Some(62) => true,
+        _ => false,
+    }
+}
+
+/// Opens `path` without following a symlink at the final component.
+///
+/// shortcut: std has no portable nofollow flag. The values are `O_NOFOLLOW`
+/// (Linux `0x20000`, macOS and the BSDs `0x100`) and Windows
+/// `FILE_FLAG_OPEN_REPARSE_POINT` (`0x00200000`). A Unix with a different
+/// value can still open a link; the metadata check then refuses the write.
+fn open_nofollow(path: &Path, read: bool, write: bool, create_new: bool) -> std::io::Result<File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(read).write(write);
+    if create_new {
+        options.create_new(true);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(unix_nofollow_flag());
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.custom_flags(0x0020_0000);
+    }
+    options.open(path)
+}
+
+#[cfg(unix)]
+fn unix_nofollow_flag() -> i32 {
+    if cfg!(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "netbsd",
+        target_os = "openbsd",
+        target_os = "dragonfly",
+    )) {
+        0x100
+    } else {
+        0x20000
+    }
+}
+
+/// True when `path` is still the regular file `file` has open.
+/// False when the name is missing, is a link, or names a different file.
+/// An identity the operating system cannot provide is false: the caller must
+/// not delete a file it cannot prove it owns.
+fn recovery_lock_is_ours(file: &File, path: &Path) -> Result<bool> {
+    match std::fs::symlink_metadata(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error.into()),
+        Ok(meta) if meta.file_type().is_symlink() || !meta.is_file() => return Ok(false),
+        Ok(_) => {}
+    }
+    let Some(ours) = file_id(file) else {
+        return Ok(false);
+    };
+    let opened = match open_nofollow(path, true, false, false) {
+        Ok(opened) => opened,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) if is_symlink_open_error(&error) => return Ok(false),
+        Err(error) => return Err(error.into()),
+    };
+    if opened
+        .metadata()
+        .is_ok_and(|meta| meta.file_type().is_symlink())
+    {
+        return Ok(false);
+    }
+    let Some(at_path) = file_id(&opened) else {
+        return Ok(false);
+    };
+    Ok(ours == at_path)
+}
+
+fn release_recovery_lock(file: &File, path: &Path) {
+    // The check and the delete are not one operation. A name swapped in that
+    // gap can be removed. Holding the lock makes that window a race against
+    // someone who can already delete files inside `.tracemark`.
+    if recovery_lock_is_ours(file, path).unwrap_or(false) {
+        let _ = std::fs::remove_file(path);
+    }
+    let _ = file.unlock();
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FileId {
+    dev: u64,
+    ino: u64,
+}
+
+#[cfg(unix)]
+fn file_id(file: &File) -> Option<FileId> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = file.metadata().ok()?;
+    let ino = meta.ino();
+    if ino == 0 {
+        return None;
+    }
+    Some(FileId {
+        dev: meta.dev(),
+        ino,
+    })
+}
+
+#[cfg(windows)]
+fn file_id(file: &File) -> Option<FileId> {
+    use std::os::windows::io::AsRawHandle;
+    // `MetadataExt::file_index` is unstable (`windows_by_handle`). The same
+    // fields are read from the open handle. A zero index is not an identity.
+    let mut info = unsafe { std::mem::zeroed::<ByHandleFileInformation>() };
+    // SAFETY: `file` is open for this call. `info` is a zeroed `repr(C)`
+    // struct, and its fields are read only after the call reports success.
+    let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) };
+    if ok == 0 {
+        return None;
+    }
+    let ino = (u64::from(info.index_high) << 32) | u64::from(info.index_low);
+    if ino == 0 {
+        return None;
+    }
+    Some(FileId {
+        dev: u64::from(info.volume_serial),
+        ino,
+    })
+}
+
+#[cfg(not(any(unix, windows)))]
+fn file_id(_file: &File) -> Option<FileId> {
+    None
+}
+
+#[cfg(windows)]
+#[repr(C)]
+struct ByHandleFileInformation {
+    _file_attributes: u32,
+    _creation_low: u32,
+    _creation_high: u32,
+    _access_low: u32,
+    _access_high: u32,
+    _write_low: u32,
+    _write_high: u32,
+    volume_serial: u32,
+    _size_high: u32,
+    _size_low: u32,
+    _links: u32,
+    index_high: u32,
+    index_low: u32,
+}
+
+#[cfg(windows)]
+#[link(name = "kernel32")]
+extern "system" {
+    fn GetFileInformationByHandle(
+        file: *mut std::ffi::c_void,
+        info: *mut ByHandleFileInformation,
+    ) -> i32;
 }
 
 fn sibling(path: &Path, suffix: &str) -> PathBuf {
@@ -1701,5 +2036,101 @@ mod tests {
         assert!(!is_unusable_database(&unusable(
             rusqlite::ErrorCode::DatabaseLocked
         )));
+        assert!(is_busy_database(&unusable(
+            rusqlite::ErrorCode::DatabaseBusy
+        )));
+        assert!(is_busy_database(&unusable(
+            rusqlite::ErrorCode::DatabaseLocked
+        )));
+        assert!(!is_busy_database(&unusable(
+            rusqlite::ErrorCode::NotADatabase
+        )));
+        assert!(matches!(
+            classify_open_error(unusable(rusqlite::ErrorCode::DatabaseBusy)),
+            OpenFailure::Busy(_)
+        ));
+        assert!(matches!(
+            classify_open_error(unusable(rusqlite::ErrorCode::NotADatabase)),
+            OpenFailure::Unusable
+        ));
+        assert!(matches!(
+            classify_open_error(unusable(rusqlite::ErrorCode::SystemIoFailure)),
+            OpenFailure::Other(_)
+        ));
+    }
+
+    #[test]
+    fn header_inspection_does_not_treat_a_failed_read_as_not_sqlite() {
+        let dir = std::env::temp_dir().join(format!("tracemark-header-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(inspect_header(&dir.join("missing")), HeaderCheck::Missing);
+        std::fs::write(dir.join("empty"), b"").unwrap();
+        assert_eq!(inspect_header(&dir.join("empty")), HeaderCheck::Incomplete);
+        // Fifteen bytes: the magic without its terminating NUL.
+        std::fs::write(dir.join("short"), b"SQLite format 3").unwrap();
+        assert_eq!(inspect_header(&dir.join("short")), HeaderCheck::Incomplete);
+        std::fs::write(dir.join("magic"), b"SQLite format 3\0rest").unwrap();
+        assert_eq!(inspect_header(&dir.join("magic")), HeaderCheck::Sqlite);
+        std::fs::write(dir.join("other"), b"this is not sqlite!!").unwrap();
+        assert_eq!(inspect_header(&dir.join("other")), HeaderCheck::NotSqlite);
+        assert!(header_allows_replacement(HeaderCheck::NotSqlite));
+        for check in [
+            HeaderCheck::Sqlite,
+            HeaderCheck::Missing,
+            HeaderCheck::Incomplete,
+            HeaderCheck::PermissionDenied,
+            HeaderCheck::Io,
+        ] {
+            assert!(!header_allows_replacement(check));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let blocked = dir.join("blocked");
+            std::fs::write(&blocked, b"SQLite format 3\0").unwrap();
+            let mut perms = std::fs::metadata(&blocked).unwrap().permissions();
+            perms.set_mode(0o000);
+            std::fs::set_permissions(&blocked, perms).unwrap();
+            if std::fs::File::open(&blocked).is_err() {
+                assert_eq!(inspect_header(&blocked), HeaderCheck::PermissionDenied);
+            }
+            let mut perms = std::fs::metadata(&blocked).unwrap().permissions();
+            perms.set_mode(0o600);
+            std::fs::set_permissions(&blocked, perms).unwrap();
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn releasing_a_recovery_lock_leaves_a_replacement_in_place() {
+        let dir =
+            std::env::temp_dir().join(format!("tracemark-recover-lock-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("index.db.recovering");
+        let file = open_nofollow(&path, true, true, true).unwrap();
+        file.try_lock().unwrap();
+        assert!(recovery_lock_is_ours(&file, &path).unwrap());
+        std::fs::remove_file(&path).unwrap();
+        std::fs::write(&path, b"replacement").unwrap();
+        assert!(!recovery_lock_is_ours(&file, &path).unwrap());
+        release_recovery_lock(&file, &path);
+        assert_eq!(std::fs::read(&path).unwrap(), b"replacement");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn releasing_a_recovery_lock_removes_only_the_owned_file() {
+        let dir =
+            std::env::temp_dir().join(format!("tracemark-recover-own-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("index.db.recovering");
+        let file = open_nofollow(&path, true, true, true).unwrap();
+        file.try_lock().unwrap();
+        release_recovery_lock(&file, &path);
+        assert!(!path.exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

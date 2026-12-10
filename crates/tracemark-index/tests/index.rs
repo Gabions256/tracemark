@@ -992,21 +992,66 @@ fn recovery_in_progress_does_not_replace_the_database() {
     Index::open(&root).unwrap().scan().unwrap();
     let db_path = root.join(".tracemark/index.db");
     fs::write(&db_path, b"this is not sqlite").unwrap();
-    fs::write(root.join(".tracemark/index.db.recovering"), b"held").unwrap();
+    let lock_path = root.join(".tracemark/index.db.recovering");
+    let mut lock = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(&lock_path)
+        .unwrap();
+    use std::io::Write;
+    lock.write_all(b"held-by-test").unwrap();
+    // Older than the previous 30 second takeover. The process still holds it.
+    lock.set_modified(std::time::SystemTime::now() - Duration::from_secs(120))
+        .unwrap();
+    lock.try_lock().unwrap();
 
     let message = match Index::open(&root) {
         Err(error) => error.to_string(),
-        Ok(_) => panic!("a recovery lock must stop the open"),
+        Ok(_) => panic!("a held recovery lock must stop the open"),
     };
     assert!(message.contains("already in progress"), "{message}");
     assert_eq!(fs::read(&db_path).unwrap(), b"this is not sqlite");
+    // Windows locks are mandatory, so a second handle cannot read the lock
+    // file while this one holds it. Read through the owning handle instead.
+    use std::io::{Read, Seek, SeekFrom};
+    lock.seek(SeekFrom::Start(0)).unwrap();
+    let mut held = Vec::new();
+    lock.read_to_end(&mut held).unwrap();
+    assert_eq!(held, b"held-by-test");
+    assert_eq!(
+        fs::symlink_metadata(&lock_path).unwrap().len(),
+        u64::try_from(held.len()).unwrap()
+    );
     assert_eq!(fs::read(root.join("a.ts")).unwrap(), b"function a() {}\n");
 
-    fs::remove_file(root.join(".tracemark/index.db.recovering")).unwrap();
+    drop(lock);
     let mut index = Index::open(&root).unwrap();
     assert!(!index.freshness().unwrap().scanned);
     index.scan().unwrap();
     assert_eq!(index.find("a").unwrap().len(), 1);
+}
+
+#[test]
+fn an_abandoned_recovery_lock_does_not_block_recovery() {
+    let root = project(
+        "recover-abandoned",
+        &[("a.ts", b"function a() {}\n" as &[u8])],
+    );
+    Index::open(&root).unwrap().scan().unwrap();
+    let db_path = root.join(".tracemark/index.db");
+    fs::write(&db_path, b"this is not sqlite").unwrap();
+    let lock_path = root.join(".tracemark/index.db.recovering");
+    // A crash leaves the file behind. Nothing holds the operating-system lock,
+    // so recovery continues without waiting for the file to age.
+    fs::write(&lock_path, b"abandoned").unwrap();
+
+    let mut index = Index::open(&root).unwrap();
+    assert!(!index.freshness().unwrap().scanned);
+    index.scan().unwrap();
+    assert_eq!(index.find("a").unwrap().len(), 1);
+    assert!(!lock_path.exists());
 }
 
 #[test]
@@ -1087,6 +1132,116 @@ fn index_symlinks_are_not_followed_or_deleted() {
     assert!(message.contains("symbolic link"), "{message}");
     assert!(!outside.join("index.db").exists());
     assert_eq!(fs::read(&secret).unwrap(), b"function secret() {}\n");
+}
+
+#[test]
+fn index_gitignore_is_a_regular_file() {
+    let root = project(
+        "gitignore-created",
+        &[("a.ts", b"function a() {}\n" as &[u8])],
+    );
+    Index::open(&root).unwrap();
+    let ignore = root.join(".tracemark/.gitignore");
+    let meta = fs::symlink_metadata(&ignore).unwrap();
+    assert!(meta.is_file());
+    assert!(!meta.file_type().is_symlink());
+    assert_eq!(fs::read(&ignore).unwrap(), b"*\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn dangling_index_gitignore_is_not_created_outside_the_project() {
+    let root = project(
+        "gitignore-dangling",
+        &[("a.ts", b"function a() {}\n" as &[u8])],
+    );
+    let outside = project("gitignore-dangling-out", &[]);
+    let target = outside.join("escaped.txt");
+    fs::create_dir_all(root.join(".tracemark")).unwrap();
+    std::os::unix::fs::symlink(&target, root.join(".tracemark/.gitignore")).unwrap();
+
+    let message = Index::open(&root).unwrap_err().to_string();
+    assert!(message.contains("symbolic link"), "{message}");
+    assert!(!target.exists());
+    assert!(root
+        .join(".tracemark/.gitignore")
+        .symlink_metadata()
+        .unwrap()
+        .file_type()
+        .is_symlink());
+
+    fs::write(&target, b"secret").unwrap();
+    let message = Index::open(&root).unwrap_err().to_string();
+    assert!(message.contains("symbolic link"), "{message}");
+    assert_eq!(fs::read(&target).unwrap(), b"secret");
+}
+
+#[cfg(unix)]
+#[test]
+fn index_sidecar_symlinks_are_not_followed() {
+    let root = project("sidecar-link", &[("a.ts", b"function a() {}\n" as &[u8])]);
+    let outside = project("sidecar-outside", &[]);
+    let secret = outside.join("secret.txt");
+    fs::write(&secret, b"keep").unwrap();
+    Index::open(&root).unwrap().scan().unwrap();
+    let db = fs::read(root.join(".tracemark/index.db")).unwrap();
+
+    for name in ["index.db-journal", "index.db-wal", "index.db-shm"] {
+        let link = root.join(".tracemark").join(name);
+        let _ = fs::remove_file(&link);
+        std::os::unix::fs::symlink(&secret, &link).unwrap();
+        let message = Index::open(&root).unwrap_err().to_string();
+        assert!(message.contains("symbolic link"), "{name}: {message}");
+        assert_eq!(fs::read(&secret).unwrap(), b"keep");
+        assert!(link.symlink_metadata().unwrap().file_type().is_symlink());
+        assert_eq!(fs::read(root.join(".tracemark/index.db")).unwrap(), db);
+        fs::remove_file(&link).unwrap();
+    }
+
+    fs::write(root.join(".tracemark/index.db"), b"this is not sqlite").unwrap();
+    let link = root.join(".tracemark/index.db.recovering");
+    std::os::unix::fs::symlink(&secret, &link).unwrap();
+    let message = Index::open(&root).unwrap_err().to_string();
+    assert!(message.contains("symbolic link"), "{message}");
+    assert_eq!(fs::read(&secret).unwrap(), b"keep");
+    assert_eq!(
+        fs::read(root.join(".tracemark/index.db")).unwrap(),
+        b"this is not sqlite"
+    );
+    assert!(link.symlink_metadata().unwrap().file_type().is_symlink());
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unreadable_database_is_not_deleted() {
+    let root = project("unreadable-db", &[("a.ts", b"function a() {}\n" as &[u8])]);
+    Index::open(&root).unwrap().scan().unwrap();
+    let db = root.join(".tracemark/index.db");
+    let bytes = fs::read(&db).unwrap();
+    let mut blocked = fs::metadata(&db).unwrap().permissions();
+    blocked.set_mode(0o000);
+    fs::set_permissions(&db, blocked).unwrap();
+    struct Restore(PathBuf);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            if let Ok(meta) = fs::metadata(&self.0) {
+                let mut perms = meta.permissions();
+                perms.set_mode(0o600);
+                let _ = fs::set_permissions(&self.0, perms);
+            }
+        }
+    }
+    let _restore = Restore(db.clone());
+
+    assert!(
+        fs::File::open(&db).is_err(),
+        "chmod 000 did not block this user, so this test cannot show the defect"
+    );
+    let message = Index::open(&root).unwrap_err().to_string();
+    let mut perms = fs::metadata(&db).unwrap().permissions();
+    perms.set_mode(0o600);
+    fs::set_permissions(&db, perms).unwrap();
+    assert_eq!(fs::read(&db).unwrap(), bytes, "{message}");
 }
 
 #[cfg(unix)]

@@ -171,7 +171,7 @@ On this input, checking freshness inside `symbols list` costs less than an uncha
 
 **Security**
 
-No new dependency. No network crate added (the workspace lockfile has no `reqwest`, `hyper`, `openssl`, `native-tls`, `curl` or `tokio`). The new database column stores a path such as `Vec` or `Cart::<u8>`, which is source text the parser already trusted as a name. Query errors name project-relative paths, not the machine path of the index. Corrupt-file replacement deletes only `index.db` and a `-wal` / `-shm` sibling inside `.tracemark`.
+No new dependency. No network crate added (the workspace lockfile has no `reqwest`, `hyper`, `openssl`, `native-tls`, `curl` or `tokio`). The new database column stores a path such as `Vec` or `Cart::<u8>`, which is source text the parser already trusted as a name. Query errors name project-relative paths, not the machine path of the index. Corrupt-file replacement deletes only `index.db` and a `-journal`, `-wal` or `-shm` sibling inside `.tracemark`, and only after the checks in ADR 0010. The recovery lock is `std::fs::File::try_lock`, not a new crate.
 
 **Not done in this milestone**
 
@@ -194,7 +194,17 @@ Starting point for this pass: `8fa5ef03263f360b86f588ce2d8786cecc0bc8f8`. The pa
 
 **Races that stay open**
 
-A freshness check and the query after it are two steps. A write in between is not seen. A scan reads each file once, so a write to a file not yet read, or already read, waits for the next scan. An ignore-file edit is seen on the next check. A crash can leave `index.db.recovering` for up to 30 seconds. A symlink swapped in after the check and before the open is not closed.
+A freshness check and the query after it are two steps. A write in between is not seen. A scan reads each file once, so a write to a file not yet read, or already read, waits for the next scan. An ignore-file edit is seen on the next check. Recovery no longer treats a 30-second-old lock as a dead process: the operating system releases the lock when the process exits, and a held lock is not taken. A symlink swapped in after the check and before SQLite opens the file is not closed. Deleting a finished recovery lock checks the file identity and then deletes by name, and those two steps are not atomic. Advisory locks on some network filesystems do not exclude other machines. This is not absolute filesystem isolation.
+
+### Final foundation acceptance
+
+The three remaining review findings on the schema 5 candidate were defects, and they are fixed on this branch without a new crate:
+
+- A recovery lock older than 30 seconds could be deleted while a live process still held it. That process then deleted the replacement lock on the way out, because removal used the path and not the file. Ownership is now `File::try_lock`. The lock file is removed only when it is still the same file.
+- A header read that could not open or finish the file returned "not SQLite", and recovery could delete it. Only a complete 16-byte read that is not the SQLite magic allows that. Permission errors, missing files, short reads and other I/O errors do not. Busy and locked use SQLite's error code.
+- `.tracemark/.gitignore` used `exists`, which follows a dangling symlink, and then wrote the target. The file is created with `create_new` or refused. `index.db-journal` is checked and, when recovery replaces a database, removed, alongside `-wal` and `-shm`.
+
+No new dependency. Milestone B has not been started. Pull request #21 is not merged into this branch.
 
 **Checked on this machine**
 
