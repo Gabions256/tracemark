@@ -20,7 +20,7 @@ After that commit, the run did all of the following:
 
 The files are `engineering-evidence.md` and `engineering-evidence.json`.
 
-- Baseline trust is `pinned`. The requested baseline is the full commit id `839059fd265115a336a64150907e4fb4d017b9c4`.
+- Baseline trust is `pinned`. The requested baseline is the full commit id `b19dbb975ba1f4de70ad9390cc266d26290165f5`.
 - HEAD is that same commit. `head_describes_worktree` is false. The tree is dirty.
 - The applied policy digest is `0e5fe36c050d9805`. The working-tree policy digest is `a4f5e7eff6fa25b3`. They differ. `policy.applied` is `baseline`.
 - Findings include `protected-path` on `src/auth/login.ts`, `policy-changed`, and `architecture-introduced` for `checkout-db`.

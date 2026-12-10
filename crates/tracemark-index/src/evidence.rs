@@ -805,15 +805,20 @@ fn staged_fingerprint(root: &Path, commit: &str) -> Result<(Fingerprint, Vec<Str
         paths.push(label);
     }
     paths.sort();
+    // `-s` carries blob ids. It does not carry assume-unchanged or skip-worktree.
+    // Those tags change the change-guard result, so they belong in this digest.
+    let flags = git(root, &["ls-files", "-z", "-v", "--"])?;
     let mut digest_bytes = listing;
+    digest_bytes.extend_from_slice(b"\0flags\0");
+    digest_bytes.extend_from_slice(&flags);
     if conflict {
         digest_bytes.extend_from_slice(b"\0conflict");
     }
     let status = if conflict { "incomplete" } else { "complete" };
     let note = if conflict {
-        "The index has a conflict stage. Those paths were not treated as a clean staged tree."
+        "The index has a conflict stage. Those paths were not treated as a clean staged tree. Assume-unchanged and skip-worktree tags are included."
     } else {
-        "FNV-1a of `git ls-files -s`. The blob ids are the staged content. This does not read the working tree."
+        "FNV-1a of `git ls-files -s` and the assume-unchanged and skip-worktree tags from `git ls-files -v`. The blob ids are the staged content. This does not read the working tree."
     };
     Ok((
         Fingerprint {

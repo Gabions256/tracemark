@@ -919,6 +919,38 @@ fn a_moved_baseline_name_changes_the_digest() {
 }
 
 #[test]
+fn an_assume_unchanged_flag_changes_the_digest() {
+    let root = project("assume");
+    let before = report(&root, "HEAD");
+    git(
+        &root,
+        &["update-index", "--assume-unchanged", "src/checkout/cart.ts"],
+    );
+    let after = report(&root, "HEAD");
+    assert!(
+        after
+            .review
+            .findings
+            .iter()
+            .any(|finding| finding.rule == "check-incomplete"
+                && finding.path == "src/checkout/cart.ts"),
+        "the guard did not report the concealed path"
+    );
+    assert!(before
+        .review
+        .findings
+        .iter()
+        .all(|finding| finding.rule != "check-incomplete"));
+    assert_eq!(before.source.worktree.digest, after.source.worktree.digest);
+    assert_ne!(
+        before.source.staged.digest, after.source.staged.digest,
+        "toggling assume-unchanged left the staged digest unchanged"
+    );
+    assert_ne!(before.source.combined.digest, after.source.combined.digest);
+    assert_ne!(before.outcome.code, after.outcome.code);
+}
+
+#[test]
 fn configuration_records_the_requested_baseline_and_depth() {
     let root = project("config");
     let mut index = Index::open(&root).unwrap();

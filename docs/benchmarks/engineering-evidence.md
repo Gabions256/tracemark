@@ -16,9 +16,9 @@ Enforcement applied: no. Change guard: configured. Architecture guard: configure
 
 ## Source and baseline identity
 
-Report schema 1 for Tracemark 0.5.0. Index schema 5. Requested baseline `839059fd265115a336a64150907e4fb4d017b9c4`, resolved commit `839059fd265115a336a64150907e4fb4d017b9c4`, source `argument`, trust `pinned`.
+Report schema 1 for Tracemark 0.5.0. Index schema 5. Requested baseline `b19dbb975ba1f4de70ad9390cc266d26290165f5`, resolved commit `b19dbb975ba1f4de70ad9390cc266d26290165f5`, source `argument`, trust `pinned`.
 
-HEAD is `839059fd265115a336a64150907e4fb4d017b9c4`. HEAD does not describe the working tree. Source digest `4928108a5495d252` (fnv1a-64, complete). Changed during generation: no. Authenticates an owner: no. Atomic snapshot: no.
+HEAD is `b19dbb975ba1f4de70ad9390cc266d26290165f5`. HEAD does not describe the working tree. Source digest `3c3b537b2bdc5dca` (fnv1a-64, complete). Changed during generation: no. Authenticates an owner: no. Atomic snapshot: no.
 
 Policy `.tracemark/policy.toml` applied from the baseline. Baseline digest 0e5fe36c050d9805. Working-tree digest a4f5e7eff6fa25b3. Working-tree policy differs: yes.
 

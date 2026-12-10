@@ -47,7 +47,7 @@ There is no `quality_score` field and no risk percentage.
 `source` identifies bytes that were read. Each fingerprint has `algorithm`, `digest` (absent when nothing could be hashed), `status` and `note`. The parts are:
 
 - `committed` — HEAD commit id and `HEAD^{tree}`.
-- `staged` — `git ls-files -s`. A conflict stage is `incomplete`.
+- `staged` — `git ls-files -s`, plus the assume-unchanged and skip-worktree tags from `git ls-files -v`. A conflict stage is `incomplete`. A flag with no byte change is still a different identity, because change guard treats that path as incomplete.
 - `worktree` — each tracked file that was opened. A symlink is not followed.
 - `untracked` — untracked files included in the analysis. The scanner does not read `.git/info/exclude` or the global git excludes file, and a file it still indexes is part of this digest. The index database and its journal, wal, shm, recovery lock, and `.tracemark/.gitignore` are omitted. `node_modules`, `target`, `dist`, `build`, `__pycache__`, `.venv` and `venv` are omitted.
 - `policy_baseline` and `policy_worktree` — the policy bytes. A confirmed missing file is a complete observation of that absence. A policy that cannot be read is `unavailable`.

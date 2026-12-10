@@ -2,26 +2,26 @@
   "schema_version": 1,
   "tracemark_version": "0.5.0",
   "baseline": {
-    "requested": "839059fd265115a336a64150907e4fb4d017b9c4",
-    "commit": "839059fd265115a336a64150907e4fb4d017b9c4",
+    "requested": "b19dbb975ba1f4de70ad9390cc266d26290165f5",
+    "commit": "b19dbb975ba1f4de70ad9390cc266d26290165f5",
     "source": "argument",
     "trust": "pinned",
-    "head": "839059fd265115a336a64150907e4fb4d017b9c4",
+    "head": "b19dbb975ba1f4de70ad9390cc266d26290165f5",
     "head_tree": "364143782583e99e10539f4ce6839228e5ef3fc9",
     "head_describes_worktree": false
   },
   "source": {
     "committed": {
       "algorithm": "fnv1a-64",
-      "digest": "156a4e9062baa627",
+      "digest": "7c1ac2fe5577ecc5",
       "status": "complete",
       "note": "The commit id and its tree id. This is not the working tree."
     },
     "staged": {
       "algorithm": "fnv1a-64",
-      "digest": "dccca38c99f6e3f4",
+      "digest": "505f4148ccc01bbc",
       "status": "complete",
-      "note": "FNV-1a of `git ls-files -s`. The blob ids are the staged content. This does not read the working tree."
+      "note": "FNV-1a of `git ls-files -s` and the assume-unchanged and skip-worktree tags from `git ls-files -v`. The blob ids are the staged content. This does not read the working tree."
     },
     "worktree": {
       "algorithm": "fnv1a-64",
@@ -49,17 +49,17 @@
     },
     "configuration": {
       "algorithm": "fnv1a-64",
-      "digest": "2d0b246cb88fa259",
+      "digest": "d17ade598fdb4e09",
       "status": "complete",
       "note": "The report schema, the requested baseline, the resolved baseline commit and the caller depth. Not a source file."
     },
     "combined": {
       "algorithm": "fnv1a-64",
-      "digest": "4928108a5495d252",
+      "digest": "3c3b537b2bdc5dca",
       "status": "complete",
       "note": "FNV-1a of the component digests, in a fixed order."
     },
-    "combined_before": "4928108a5495d252",
+    "combined_before": "3c3b537b2bdc5dca",
     "changed_during_generation": false,
     "authenticates_owner": false,
     "atomic_snapshot": false
@@ -104,7 +104,7 @@
     }
   },
   "configuration": {
-    "base": "839059fd265115a336a64150907e4fb4d017b9c4",
+    "base": "b19dbb975ba1f4de70ad9390cc266d26290165f5",
     "depth": 2,
     "report_schema": 1,
     "index_schema": 5,
@@ -337,8 +337,8 @@
       }
     ],
     "changes": {
-      "base": "839059fd265115a336a64150907e4fb4d017b9c4",
-      "base_commit": "839059fd265115a336a64150907e4fb4d017b9c4",
+      "base": "b19dbb975ba1f4de70ad9390cc266d26290165f5",
+      "base_commit": "b19dbb975ba1f4de70ad9390cc266d26290165f5",
       "files": [
         {
           "path": "src/auth/login.ts",
@@ -416,8 +416,8 @@
       ]
     },
     "guard": {
-      "base": "839059fd265115a336a64150907e4fb4d017b9c4",
-      "base_commit": "839059fd265115a336a64150907e4fb4d017b9c4",
+      "base": "b19dbb975ba1f4de70ad9390cc266d26290165f5",
+      "base_commit": "b19dbb975ba1f4de70ad9390cc266d26290165f5",
       "baseline_source": "argument",
       "baseline_trust": "pinned",
       "enforcement_applied": false,
@@ -597,12 +597,12 @@
         "A policy file in Git does not prove a person approved it, and a commit id does not prove who created it. A baseline discovered from the repository, including one named by the committed policy, is not independent owner approval. When that discovered policy says enforce, the findings are listed and enforcement is not applied. Pass --base with the commit the owner authorised. A name such as HEAD is the caller's comparison, not a pin. Commits already inside the resolved commit are not part of this comparison.",
         "Git can hide a tracked file from the normal diff with assume-unchanged or skip-worktree. Those paths are an incomplete check, not a pass. This check does not replace git.",
         "Architecture guard: status violated, 1 introduced, 0 existing, 0 removed, 1 unresolved, 0 not checked, 1 incomplete. A passing rule is not proof the software is correct or secure. No violation does not mean every import was checked.",
-        "The caller supplied commit `839059fd265115a336a64150907e4fb4d017b9c4`. A commit id does not prove who created the policy."
+        "The caller supplied commit `b19dbb975ba1f4de70ad9390cc266d26290165f5`. A commit id does not prove who created the policy."
       ]
     },
     "tests": {
-      "base": "839059fd265115a336a64150907e4fb4d017b9c4",
-      "base_commit": "839059fd265115a336a64150907e4fb4d017b9c4",
+      "base": "b19dbb975ba1f4de70ad9390cc266d26290165f5",
+      "base_commit": "b19dbb975ba1f4de70ad9390cc266d26290165f5",
       "tests_discovered": 2,
       "cases_discovered": 2,
       "tests_recommended": 1,
