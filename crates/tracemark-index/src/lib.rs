@@ -804,6 +804,8 @@ struct Discovered {
     found: Vec<Found>,
     /// Files no adapter handles. Ignored files are not counted.
     unsupported: u64,
+    /// Relative paths counted in `unsupported`, with `/` separators.
+    unsupported_paths: Vec<String>,
     /// Ignore-file rules that could not be parsed and were skipped.
     warnings: Vec<String>,
     /// Paths the walk could not read, with the reason.
@@ -819,6 +821,7 @@ fn discover(root: &Path) -> Result<Discovered> {
     let mut out = Discovered {
         found: Vec::new(),
         unsupported: 0,
+        unsupported_paths: Vec::new(),
         warnings: Vec::new(),
         skipped: Vec::new(),
     };
@@ -864,19 +867,21 @@ fn discover(root: &Path) -> Result<Discovered> {
         }
         let path = entry.into_path();
         let extension = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-        let Some(adapter) = tracemark_parser::adapter_for(extension) else {
-            out.unsupported += 1;
-            continue;
-        };
         let relative = path
             .strip_prefix(root)
             .unwrap_or(&path)
             .to_string_lossy()
             .replace('\\', "/");
+        let Some(adapter) = tracemark_parser::adapter_for(extension) else {
+            out.unsupported += 1;
+            out.unsupported_paths.push(relative);
+            continue;
+        };
         out.found.push((relative, path, adapter));
     }
     // Walk order is platform-dependent; sort for reproducible results.
     out.found.sort_by(|a, b| a.0.cmp(&b.0));
+    out.unsupported_paths.sort();
     Ok(out)
 }
 

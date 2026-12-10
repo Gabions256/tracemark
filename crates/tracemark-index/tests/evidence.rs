@@ -244,6 +244,45 @@ fn an_untracked_file_changes_its_own_digest() {
 }
 
 #[test]
+fn a_scanner_file_hidden_by_git_exclude_stays_in_the_digest() {
+    let root = project("exclude-info");
+    fs::create_dir_all(root.join(".git/info")).unwrap();
+    fs::write(root.join(".git/info/exclude"), "src/hidden.ts\n").unwrap();
+    write(
+        &root,
+        "src/hidden.ts",
+        "export function hidden() { return 1; }\n",
+    );
+    let listed = git(&root, &["ls-files", "-z", "--others", "--exclude-standard"]);
+    assert!(
+        !listed.contains("src/hidden.ts"),
+        "git exclude-standard listed the file, so this test does not cover the gap"
+    );
+    let first = report(&root, "HEAD");
+    assert!(
+        first
+            .tree
+            .untracked_included
+            .iter()
+            .any(|path| path == "src/hidden.ts"),
+        "the scanner indexes this file, but the digest omitted it"
+    );
+    assert_eq!(first.source.untracked.status, "complete");
+    assert!(first.tree.dirty);
+    write(
+        &root,
+        "src/hidden.ts",
+        "export function hidden() { return 2; }\n",
+    );
+    let second = report(&root, "HEAD");
+    assert_ne!(
+        first.source.untracked.digest, second.source.untracked.digest,
+        "editing an indexed file left the untracked digest unchanged"
+    );
+    assert_ne!(first.source.combined.digest, second.source.combined.digest);
+}
+
+#[test]
 fn a_clean_committed_tree_is_not_dirty() {
     let root = project("clean");
     let report = report(&root, "HEAD");
@@ -623,6 +662,50 @@ fn an_unsupported_file_is_informational() {
     );
     assert!(markdown.contains("notes/readme.txt"));
     assert!(markdown.contains("not-analysed"));
+    assert!(
+        markdown.contains("[syntax]"),
+        "the finding's evidence class was omitted:\n{markdown}"
+    );
+}
+
+#[test]
+fn markdown_lists_caller_sites_for_a_blocking_finding() {
+    let root = repo("sites");
+    write(
+        &root,
+        "lib.ts",
+        "export function gone() {}\nexport function kept() {}\n",
+    );
+    write(
+        &root,
+        "app.ts",
+        "import { gone } from './lib';\nfunction main() { gone(); }\n",
+    );
+    commit(&root);
+    write(&root, "lib.ts", "export function kept() {}\n");
+    let report = report(&root, "HEAD");
+    let markdown = render_engineering_markdown(&report);
+    assert!(markdown.contains("removed-still-called"));
+    assert!(
+        markdown.contains("[syntax]"),
+        "evidence class missing:\n{markdown}"
+    );
+    assert!(
+        markdown.contains("app.ts:2:"),
+        "the supporting call site was omitted:\n{markdown}"
+    );
+    assert!(
+        markdown.contains("may affect"),
+        "impact section missing:\n{markdown}"
+    );
+    let impact = markdown
+        .split("## Dependency and impact analysis")
+        .nth(1)
+        .unwrap_or("");
+    assert!(
+        impact.contains("app.ts:2:"),
+        "impact section named a count but not the caller:\n{impact}"
+    );
 }
 
 #[test]

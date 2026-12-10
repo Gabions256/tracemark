@@ -8,6 +8,7 @@
 //! A digest names bytes that were read. It does not authenticate a person
 //! and it is not a signature. Two reads are not an atomic snapshot.
 
+use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -15,7 +16,9 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use tracemark_domain::fnv1a_hex;
 
-use crate::changes::{self, diff_name_status, git, git_blob, resolve_commit, untracked_paths};
+use crate::changes::{
+    self, diff_name_status, git, git_blob, resolve_commit, untracked_paths, GitPath,
+};
 use crate::policy::POLICY_PATH;
 use crate::{
     Index, IndexFreshness, Recommendation, Result, Review, Severity, INDEX_SCHEMA_VERSION,
@@ -874,7 +877,40 @@ fn untracked_fingerprint(root: &Path) -> Result<(Fingerprint, Vec<String>, Vec<S
     let mut omitted = Vec::new();
     let mut records = Vec::new();
     let mut note = None;
-    for path in untracked_paths(root)? {
+    let mut candidates = untracked_paths(root)?;
+    // The scanner does not read `.git/info/exclude` or the global git
+    // excludes file. `git ls-files --exclude-standard` does. A file hidden
+    // only by those excludes is still indexed, so it belongs in this digest.
+    let (tracked, tracked_non_utf8) = tracked_index_paths(root)?;
+    if tracked_non_utf8 {
+        note = Some(
+            "A tracked path was not valid UTF-8, so this digest cannot show that every scanner file was classified."
+                .to_string(),
+        );
+    }
+    let mut seen = HashSet::new();
+    for path in &candidates {
+        if path.utf8 {
+            seen.insert(path.text.replace('\\', "/"));
+        }
+    }
+    let discovered = crate::discover(root)?;
+    for relative in discovered
+        .found
+        .iter()
+        .map(|(relative, _, _)| relative.clone())
+        .chain(discovered.unsupported_paths)
+    {
+        let relative = relative.replace('\\', "/");
+        if tracked.contains(&relative) || !seen.insert(relative.clone()) {
+            continue;
+        }
+        candidates.push(GitPath {
+            text: relative,
+            utf8: true,
+        });
+    }
+    for path in candidates {
         if !path.utf8 || path.text.split('/').any(|part| part == ".git") {
             note = Some(
                 "An untracked path was not valid UTF-8, so its bytes are not in this digest."
@@ -924,7 +960,7 @@ fn untracked_fingerprint(root: &Path) -> Result<(Fingerprint, Vec<String>, Vec<S
             "complete"
         },
         note: note.unwrap_or_else(|| {
-            "FNV-1a of untracked files included in the analysis. Index cache files are omitted."
+            "FNV-1a of untracked files included in the analysis. A file the scanner indexes is included even when .git/info/exclude or the global git excludes file hides it from git. Index cache files are omitted."
                 .into()
         }),
     };
@@ -973,6 +1009,21 @@ fn worktree_names(root: &Path) -> Result<Vec<String>> {
     }
     names.sort();
     Ok(names)
+}
+
+/// Paths in the Git index. These are tracked, so the worktree digest covers them.
+fn tracked_index_paths(root: &Path) -> Result<(HashSet<String>, bool)> {
+    let out = git(root, &["ls-files", "-z", "--"])?;
+    let mut paths = HashSet::new();
+    let mut non_utf8 = false;
+    for part in out.split(|byte| *byte == 0).filter(|part| !part.is_empty()) {
+        let Ok(text) = std::str::from_utf8(part) else {
+            non_utf8 = true;
+            continue;
+        };
+        paths.insert(text.replace('\\', "/"));
+    }
+    Ok((paths, non_utf8))
 }
 
 fn hash_project_path(root: &Path, rel: &str, utf8: bool) -> (&'static str, String) {
@@ -1292,13 +1343,24 @@ pub fn render_engineering_markdown(report: &EngineeringReport) -> String {
 
     out.push_str("## Change scope verification\n\n");
     out.push_str(&format!("{}\n\n", report.review.guard.summary()));
-    push_items(&mut out, "Blocking", &report.attention.blocking);
+    push_items(
+        &mut out,
+        "Blocking",
+        &report.attention.blocking,
+        &report.review,
+    );
     push_items(
         &mut out,
         "Review required",
         &report.attention.review_required,
+        &report.review,
     );
-    push_items(&mut out, "Informational", &report.attention.informational);
+    push_items(
+        &mut out,
+        "Informational",
+        &report.attention.informational,
+        &report.review,
+    );
 
     out.push_str("## Architecture verification\n\n");
     out.push_str(&format!(
@@ -1358,10 +1420,24 @@ pub fn render_engineering_markdown(report: &EngineeringReport) -> String {
                 continue;
             }
             out.push_str(&format!(
-                "- {} may affect {} linked caller(s). Evidence on those edges is their own class. The list is name matching, not a type check.\n",
+                "- {} may affect {} linked caller(s). Each caller below has its own evidence class. The list is name matching, not a type check.\n",
                 code(&symbol.qualified_name),
                 symbol.may_affect.len()
             ));
+            for edge in symbol.may_affect.iter().take(8) {
+                out.push_str(&format!(
+                    "  - {} calls {} at {} [{}]\n",
+                    code(&edge.from),
+                    code(&edge.to),
+                    code(&format!("{}:{}:{}", edge.path, edge.line, edge.column)),
+                    edge.evidence.label()
+                ));
+            }
+            if symbol.may_affect.len() > 8 || symbol.truncated {
+                out.push_str(
+                    "  - Further callers were cut short in this rendering. JSON has the rest.\n",
+                );
+            }
         }
     }
     if impacts == 0 {
@@ -1401,8 +1477,18 @@ pub fn render_engineering_markdown(report: &EngineeringReport) -> String {
     if report.attention.incomplete.is_empty() && report.attention.unconfigured.is_empty() {
         out.push_str("No incomplete or unconfigured check was recorded. That is not proof the change is correct.\n\n");
     } else {
-        push_items(&mut out, "Incomplete", &report.attention.incomplete);
-        push_items(&mut out, "Unconfigured", &report.attention.unconfigured);
+        push_items(
+            &mut out,
+            "Incomplete",
+            &report.attention.incomplete,
+            &report.review,
+        );
+        push_items(
+            &mut out,
+            "Unconfigured",
+            &report.attention.unconfigured,
+            &report.review,
+        );
     }
     out.push_str(&format!(
         "Tests executed: {}. Test results: {}. Runtime coverage: {}.\n\n",
@@ -1425,7 +1511,7 @@ pub fn render_engineering_markdown(report: &EngineeringReport) -> String {
     out
 }
 
-fn push_items(out: &mut String, title: &str, items: &[AttentionItem]) {
+fn push_items(out: &mut String, title: &str, items: &[AttentionItem], review: &Review) {
     if items.is_empty() {
         return;
     }
@@ -1443,7 +1529,36 @@ fn push_items(out: &mut String, title: &str, items: &[AttentionItem]) {
         } else {
             format!("{} {}", code(&item.id), code(&place))
         };
-        out.push_str(&format!("- {} {}\n", located, one_line(&item.summary)));
+        let finding = review.findings.iter().find(|finding| {
+            finding.rule == item.id
+                && finding.path == item.path
+                && finding.line == item.line
+                && finding.message == item.summary
+        });
+        let evidence = finding
+            .map(|finding| format!(" [{}]", finding.evidence.label()))
+            .unwrap_or_default();
+        out.push_str(&format!(
+            "- {}{evidence} {}\n",
+            located,
+            one_line(&item.summary)
+        ));
+        if let Some(finding) = finding {
+            for site in finding.sites.iter().take(20) {
+                out.push_str(&format!(
+                    "  - {} calls {} at {} [{}]\n",
+                    code(&site.from),
+                    code(&site.to),
+                    code(&format!("{}:{}:{}", site.path, site.line, site.column)),
+                    site.evidence.label()
+                ));
+            }
+            if finding.sites.len() > 20 {
+                out.push_str(
+                    "  - Further call sites were cut short in this rendering. JSON has the rest.\n",
+                );
+            }
+        }
     }
     if items.len() > 30 {
         out.push_str("- Further rows were cut short in this rendering. JSON has the rest.\n");

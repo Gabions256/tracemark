@@ -16,6 +16,8 @@
 
 ### Fixed
 
+- The engineering report Markdown lists each finding's evidence class and its supporting call sites, and the impact section lists caller locations with their own evidence class. A cut list says the JSON has the rest.
+- A file the scanner indexes is part of the source digest even when `.git/info/exclude` or the global git excludes file hides it from `git ls-files --exclude-standard`.
 - The engineering report Markdown lists informational findings, with the same 30-row cut as the other attention lists. The JSON already had them.
 - Opening another folder in the desktop app clears the review on screen, including the save action, before the new project is shown.
 - Test recommendations distinguish a file that can be run from a deleted or unreadable test. `tests_recommended` counts present files. `tests_gaps` counts the others. A deleted test stays in the result and is not described as a test to execute. A specifier that names a deleted path, or the old path of a rename, is `historical-import` with resolution `historical`. It is not described as a current import. A name match is qualified only by an import in the same copy: an index-only import does not qualify a working-tree-only call, or the reverse. The original 25-scenario attention score stays 18 true positives, 0 false positives and 5 false negatives. The runnable subset, present files only, is 17, 0 and 6. The expected labels were not changed.

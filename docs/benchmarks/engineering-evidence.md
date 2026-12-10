@@ -16,9 +16,9 @@ Enforcement applied: no. Change guard: configured. Architecture guard: configure
 
 ## Source and baseline identity
 
-Report schema 1 for Tracemark 0.5.0. Index schema 5. Requested baseline `dc234acd257058641c73d5179168a3118f5c1dc0`, resolved commit `dc234acd257058641c73d5179168a3118f5c1dc0`, source `argument`, trust `pinned`.
+Report schema 1 for Tracemark 0.5.0. Index schema 5. Requested baseline `33d643da84f2b0f5f58352e467a4bc3631bd480a`, resolved commit `33d643da84f2b0f5f58352e467a4bc3631bd480a`, source `argument`, trust `pinned`.
 
-HEAD is `dc234acd257058641c73d5179168a3118f5c1dc0`. HEAD does not describe the working tree. Source digest `ae2d17c9fb1c3d87` (fnv1a-64, complete). Changed during generation: no. Authenticates an owner: no. Atomic snapshot: no.
+HEAD is `33d643da84f2b0f5f58352e467a4bc3631bd480a`. HEAD does not describe the working tree. Source digest `b90a898c934140b8` (fnv1a-64, complete). Changed during generation: no. Authenticates an owner: no. Atomic snapshot: no.
 
 Policy `.tracemark/policy.toml` applied from the baseline. Baseline digest 0e5fe36c050d9805. Working-tree digest a4f5e7eff6fa25b3. Working-tree policy differs: yes.
 
@@ -38,9 +38,15 @@ policy version 1, mode warn, baseline trust pinned, enforcement not applied, 2 v
 
 Review required:
 
-- `architecture-introduced` `src/checkout/CheckoutService.ts:1` Introduced violation of checkout-db(Checkout must not import the database). src/checkout/CheckoutService.ts:1:1 imports ../db/DatabaseRepository(value) which resolves to src/db/DatabaseRepository.ts, matching src/db/** . Evidence: static analysis. This is not proof the software is correct or secure.
-- `policy-changed` `.tracemark/policy.toml` The policy file was modified relative to the trusted baseline. The working-tree copy cannot authorise this change. The working-tree copy was not applied.
-- `protected-path` `src/auth/login.ts` This path matches protected pattern src/auth/** . Allowed paths and exclusions do not override a protected path.
+- `architecture-introduced` `src/checkout/CheckoutService.ts:1` [static analysis] Introduced violation of checkout-db(Checkout must not import the database). src/checkout/CheckoutService.ts:1:1 imports ../db/DatabaseRepository(value) which resolves to src/db/DatabaseRepository.ts, matching src/db/** . Evidence: static analysis. This is not proof the software is correct or secure.
+- `policy-changed` `.tracemark/policy.toml` [static analysis] The policy file was modified relative to the trusted baseline. The working-tree copy cannot authorise this change. The working-tree copy was not applied.
+- `protected-path` `src/auth/login.ts` [static analysis] This path matches protected pattern src/auth/** . Allowed paths and exclusions do not override a protected path.
+
+Informational:
+
+- `architecture-incomplete` `src/checkout/CheckoutService.ts:4` [syntax] Incomplete check at src/checkout/CheckoutService.ts:4:57. the dynamic import is not a string literal, so it has no resolved path. Missing imports were not treated as compliant.
+- `architecture-unresolved` `src/checkout/CheckoutService.ts:2` [syntax] Unresolved import @app/audit(value) at src/checkout/CheckoutService.ts:2:1. Package names and aliases are not resolved. It was not treated as a verified architectural relationship and it is not a pass.
+- `no-test-calls` `src/auth/login.ts:1` [syntax] body changed; no test calls it by name.
 
 ## Architecture verification
 
@@ -52,7 +58,8 @@ status violated, 1 introduced, 0 existing, 0 removed, 1 unresolved, 0 not checke
 
 ## Dependency and impact analysis
 
-- `placeOrder` may affect 1 linked caller(s). Evidence on those edges is their own class. The list is name matching, not a type check.
+- `placeOrder` may affect 1 linked caller(s). Each caller below has its own evidence class. The list is name matching, not a type check.
+  - `&lt;file scope&gt;` calls `placeOrder` at `src/checkout/CheckoutService.test.ts:2:24` [inferred]
 
 ## Recommended tests
 

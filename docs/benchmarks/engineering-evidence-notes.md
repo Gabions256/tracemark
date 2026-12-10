@@ -20,14 +20,14 @@ After that commit, the run did all of the following:
 
 The files are `engineering-evidence.md` and `engineering-evidence.json`.
 
-- Baseline trust is `pinned`. The requested baseline is the full commit id `dc234acd257058641c73d5179168a3118f5c1dc0`.
+- Baseline trust is `pinned`. The requested baseline is the full commit id `33d643da84f2b0f5f58352e467a4bc3631bd480a`.
 - HEAD is that same commit. `head_describes_worktree` is false. The tree is dirty.
 - The applied policy digest is `0e5fe36c050d9805`. The working-tree policy digest is `a4f5e7eff6fa25b3`. They differ. `policy.applied` is `baseline`.
 - Findings include `protected-path` on `src/auth/login.ts`, `policy-changed`, and `architecture-introduced` for `checkout-db`.
-- `@app/audit` is unresolved. `import(name)` is incomplete. `placeOrder` has one linked caller. That link is a name match.
+- `@app/audit` is unresolved. `import(name)` is incomplete. `placeOrder` has one linked caller. That link is a name match. The Markdown names the caller, `src/checkout/CheckoutService.test.ts:2:24`, and its evidence class, `inferred`.
 - `CheckoutService.test.ts` is recommended and present. `tests/payment.test.ts` is recommended and `deleted`. It is a verification gap. It was not run.
 - Outcome code is `review_carefully`. Approval is false. `no_violation_in_checked_scope` is false. Enforcement was not applied, because the policy mode is `warn`.
-- The combined source digest for that report is `ae2d17c9fb1c3d87` (`fnv1a-64`, complete). `changed_during_generation` is false. `authenticates_owner` is false. `atomic_snapshot` is false.
+- The combined source digest for that report is `b90a898c934140b8` (`fnv1a-64`, complete). `changed_during_generation` is false. `authenticates_owner` is false. `atomic_snapshot` is false.
 - The index was stale at the start because the fixture had not been scanned. The report rescanned. The index is current for that rescan. That is not a snapshot of the whole read.
 
 ## The digest changes when a file changes
@@ -35,9 +35,9 @@ The files are `engineering-evidence.md` and `engineering-evidence.json`.
 The same process then changed `src/auth/login.ts` from `return 2` to `return 3` and built the report again. The raw lines from that run are in `engineering-evidence-identity.txt`:
 
 ```
-before ae2d17c9fb1c3d87
-after 935716857215c229
-head dc234acd257058641c73d5179168a3118f5c1dc0
+before b90a898c934140b8
+after 51ff2a82480fd5ee
+head 33d643da84f2b0f5f58352e467a4bc3631bd480a
 ```
 
 HEAD did not change. The combined digest did. The first report is not evidence of the tree after that edit. The digest still does not authenticate a person.

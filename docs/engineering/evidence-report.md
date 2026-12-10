@@ -49,8 +49,8 @@ There is no `quality_score` field and no risk percentage.
 - `committed` — HEAD commit id and `HEAD^{tree}`.
 - `staged` — `git ls-files -s`. A conflict stage is `incomplete`.
 - `worktree` — each tracked file that was opened. A symlink is not followed.
-- `untracked` — untracked files included in the analysis. The index database and its journal, wal, shm, recovery lock, and `.tracemark/.gitignore` are omitted. `node_modules`, `target`, `dist`, `build`, `__pycache__`, `.venv` and `venv` are omitted.
-- `policy_baseline` and `policy_worktree` — the policy bytes. A missing file is `unavailable`.
+- `untracked` — untracked files included in the analysis. The scanner does not read `.git/info/exclude` or the global git excludes file, and a file it still indexes is part of this digest. The index database and its journal, wal, shm, recovery lock, and `.tracemark/.gitignore` are omitted. `node_modules`, `target`, `dist`, `build`, `__pycache__`, `.venv` and `venv` are omitted.
+- `policy_baseline` and `policy_worktree` — the policy bytes. A confirmed missing file is a complete observation of that absence. A policy that cannot be read is `unavailable`.
 - `configuration` — report schema, the requested baseline string, and the caller depth.
 - `combined` — FNV-1a of those digests in that fixed order.
 - `combined_before` — the combined digest from the read taken before analysis.
@@ -81,7 +81,7 @@ Equal digests are not proof the tree was still during the whole read. A digest d
 
 ## Markdown
 
-The first line is `### Tracemark review: ` plus the recommendation label, so the GitHub Action can keep reading that line. The sections are: review summary, source and baseline identity, changed files and symbols, change scope verification, architecture verification, dependency and impact analysis, recommended tests, verification gaps, limitations, and recommended next actions. Change scope verification lists blocking, review-required and informational findings. An informational finding is still not a pass.
+The first line is `### Tracemark review: ` plus the recommendation label, so the GitHub Action can keep reading that line. The sections are: review summary, source and baseline identity, changed files and symbols, change scope verification, architecture verification, dependency and impact analysis, recommended tests, verification gaps, limitations, and recommended next actions. Change scope verification lists blocking, review-required and informational findings. Each of those rows includes the finding's evidence class and its supporting call sites. The impact section lists caller locations and each caller's evidence class. An informational finding is still not a pass. A caller list that stops says the JSON has the rest.
 
 Long lists are cut in Markdown. The JSON has the rest, and the Markdown says so. Project text is one line. `<` and `>` are written as `&lt;` and `&gt;`. A backtick or a pipe in project text cannot open a code span or a table cell.
 
