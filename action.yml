@@ -89,14 +89,63 @@ runs:
       env:
         GH_TOKEN: ${{ inputs.token }}
         PR: ${{ github.event.pull_request.number }}
+        ACTION_PATH: ${{ github.action_path }}
+        # Compared by the selector and never printed. Equal non-empty values
+        # mean this step's token is the workflow's automatic token.
+        TM_SUPPLIED_TOKEN: ${{ inputs.token }}
+        TM_DEFAULT_WORKFLOW_TOKEN: ${{ github.token }}
       run: |
         marker='<!-- tracemark-review -->'
         body="$RUNNER_TEMP/tracemark-comment.md"
         { echo "$marker"; cat "$RUNNER_TEMP/tracemark-review.md"; } > "$body"
-        id=$(gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --paginate \
-          --jq ".[] | select(.body | startswith(\"$marker\")) | .id" | tail -1) || id=""
+        # The marker alone is not ownership. A participant can post the same
+        # marker, and editing that comment would show the review under their name.
+        # Python 3 selects the comment. Without python3 or python, no comment
+        # is posted or changed. The same interpreter is required for the
+        # ownership tests in crates/tracemark-cli/tests/comment_owner.rs.
+        if command -v python3 >/dev/null 2>&1; then py=python3
+        elif command -v python >/dev/null 2>&1; then py=python
+        else
+          echo "::warning::python is not available, so the review comment was not posted or changed"
+          exit 0
+        fi
+        set +e
+        login=$(gh api user --jq .login 2>/dev/null)
+        user_status=$?
+        set -e
+        if [ "$user_status" -ne 0 ]; then
+          # The lookup failed. Stdout may hold an error body, which is not an identity.
+          login=""
+        else
+          login=$(printf '%s' "$login" | tr -d '\r\n')
+        fi
+        comments="$RUNNER_TEMP/tracemark-comments.json"
+        # Listing failed: we cannot tell which comments are ours, so we change none.
+        gh api "repos/$GITHUB_REPOSITORY/issues/$PR/comments" --paginate > "$comments" || {
+          echo "::warning::could not list review comments, so none were changed"
+          exit 0
+        }
+        set +e
+        id=$("$py" "$ACTION_PATH/action/select_review_comment.py" \
+          --login "$login" --comments "$comments")
+        code=$?
+        set -e
+        if [ "$code" -eq 2 ]; then
+          echo "::warning::the review comment owner could not be established, so no comment was changed"
+          exit 0
+        fi
+        if [ "$code" -ne 0 ]; then
+          echo "::warning::could not choose a review comment, so none were changed"
+          exit 0
+        fi
         # A pull request from a fork gets a read-only token: report, don't fail.
         if [ -n "$id" ]; then
+          case "$id" in
+            *[!0-9]*)
+              echo "::warning::refusing a non-numeric comment id, so no comment was changed"
+              exit 0
+              ;;
+          esac
           gh api -X PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$id" -F "body=@$body" >/dev/null \
             || echo "::warning::could not update the review comment (read-only token?)"
         else

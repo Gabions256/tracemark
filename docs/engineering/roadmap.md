@@ -204,7 +204,14 @@ The three remaining review findings on the schema 5 candidate were defects, and 
 - A header read that could not open or finish the file returned "not SQLite", and recovery could delete it. Only a complete 16-byte read that is not the SQLite magic allows that. Permission errors, missing files, short reads and other I/O errors do not. Busy and locked use SQLite's error code.
 - `.tracemark/.gitignore` used `exists`, which follows a dangling symlink, and then wrote the target. The file is created with `create_new` or refused. `index.db-journal` is checked and, when recovery replaces a database, removed, alongside `-wal` and `-shm`.
 
-No new dependency. Milestone B has not been started. Pull request #21 is not merged into this branch.
+No new dependency. Milestone A was merged as `25564774f663d4efb5734c968e4be0e4d9c07eab`. The accepted candidate is `28032cfae16709ed728a728093c730c1069517e4`. Milestone B has not been started.
+
+**Accepted review qualifications**
+
+These are documented limits of the merged foundation. They are not defects to reopen.
+
+- The test `two_processes_recovering_a_corrupt_file_leave_a_usable_database` starts two threads in one process. It does not start two operating-system processes. Each thread still takes the operating system's lock on its own open file.
+- A full 16-byte header is required before fallback recovery replaces a file after an error that is not SQLite's own corruption code. `NotADatabase` and `DatabaseCorrupt` are a separate path. Those files usually still have the SQLite header, so the header check would not replace them.
 
 **Checked on this machine**
 
@@ -220,30 +227,34 @@ Windows, 10 December 2026 (Africa/Kampala). rustc 1.99.1 and rustc 1.90.0, both 
 
 JSON for `symbols`, `graph`, `explain` and `report` is unchanged in shape. Stale and unscanned results are exit code 1, stderr text, and empty stdout. Incomplete results are exit code 0, the same JSON, and a stderr warning (or a second MCP text block, or `skipped` on the desktop commands).
 
-### Pull request #21 — proposed order
+### Pull request #21 — reconciled after Milestone A
 
-#21 is open on `fix-0.6.0-validation` at `09b1234`. #22 is this branch. Neither is merged by this change.
+Pull request #22 is merged. Pull request #21 stays open on `fix-0.6.0-validation` at `09b1234` and is not closed by this change. Its remaining work is brought onto a branch from `25564774f663d4efb5734c968e4be0e4d9c07eab`.
 
-1. Land #22 first. It is the foundation: path calls, schema 5, freshness, and the dependency audit.
-2. Rebase #21 onto that result. Do not rebase with a force-push unless the owner asks.
-3. Drop #21's corrupt-index code. Schema 5 already replaces a damaged file, and it also refuses locks and symlinks. Keeping both implementations would fight.
-4. Keep #21's Windows `CREATE_NO_WINDOW` flag on the git command (`0x08000000` in `changes.rs`). It stops a console window on the desktop app. It does not change analysis.
-5. Keep the Action change that edits only a comment whose author is the Action's own account (`github-actions[bot]` when `gh api user` fails). That stops the review from being written under someone else's name. It is an integrity fix, and it should be its own reviewed commit on top of #22.
-6. Keep the `description` and `repository` fields on the library crates. crates.io requires them. They do not change behaviour.
-7. Keep the four reports under `docs/reports/`. Where a report says Rust `Type::f()` is matched on the last name alone, leave that sentence as the finding against 0.5.0 and add one line that the correction is schema 5 / ADR 0010. Current README, guide and printed limitations must describe the corrected behaviour, which #22 already does. Do not copy the old limitation back into them.
-8. After that rebase, #21's diff should be the Windows flag, the Action comment owner, the crate metadata, the reports, and the JSX limitation if it is still true. Re-run fmt, clippy, tests and both cargo-deny jobs. Do not tag a release from either pull request until the owner says so.
+Kept from #21:
+
+- Windows `CREATE_NO_WINDOW` (`0x08000000`) on the git command in `changes.rs`. It stops a console window in the desktop app. It does not change analysis.
+- The review Action updates only a comment written by the account the token may act as. A login from `gh api user` is that account. `github-actions[bot]` is used only when the lookup is empty and the supplied token equals the workflow's automatic token. A custom token with an empty or invalid login does not update or create a comment. Another participant's comment that starts with the same marker is left in place. The selector is Python 3, which the runner and the ownership tests both need.
+- `description` and `repository` on `tracemark-domain`, `tracemark-parser` and `tracemark-index`.
+- The four reports under `docs/reports/`, with a note that they describe 0.5.0.
+- The JSX limit, which is still true: `<Card />` is not a call. `review` still does not check imports.
+
+Not kept from #21:
+
+- The older recovery that deleted `index.db` on `NotADatabase` or `DatabaseCorrupt` only. Schema 5 is the recovery that shipped in Milestone A.
+- Any current-documentation sentence that says Rust `Type::f()` is matched on `f` alone. That was the 0.5.0 finding. ADR 0010 is the current behaviour. The historical reports still say what 0.5.0 did.
 
 ### Milestone B — implementation sequence
 
-Do not start this until the owner accepts the foundation. One pull request per block, in this order, each with tests that fail before the change. No test execution, no new languages, no desktop redesign, no paid API.
+Do not start this until the validation integration is accepted. Milestone A is accepted. Change Guard is not started in this change. One pull request per block, in this order, each with tests that fail before the change. No test execution, no new languages, no desktop redesign, no paid API.
 
 **B1 — Change guard**
 
 1. Add a policy file, for example `.tracemark/policy.toml`, parsed in `tracemark-index` and not by the CLI on its own. Invalid policy is an error before any finding. Default when the file is absent: warnings only, and the output says no policy was configured.
-2. The policy names allowed paths, protected paths and exclusions. A rename is evaluated on both the old path and the new path. Protected beats allowed. Exclusion beats both. The same path must not be allowed and protected; that is a policy error.
+2. The policy names allowed paths, protected paths, exclusions and explicit exceptions. A rename is evaluated on both the old path and the new path. A protected path is not bypassed by an exclusion or by an allowed-path rule. Only an explicit exception in the trusted, owner-approved policy may override protection. An uncommitted edit to the policy is not that trusted policy. The same path must not be allowed and protected; that is a policy error.
 3. Compare the working tree with the trusted baseline the policy names (a git commit, default `HEAD`). Report additions, modifications, deletions and renames. A change to the policy file itself is a finding, even when the path would otherwise be allowed.
 4. Enforcement is off until the policy sets it. Warnings are the default. Enforcement is a non-zero exit, not a claim that the change is correct.
-5. Tests: missing file, broken syntax, overlapping rules, a rename into a protected path, a rename out of one, a policy edit, and an excluded path that is also protected.
+5. Tests: missing file, broken syntax, overlapping rules, a rename into a protected path, a rename out of one, a policy edit, and a protected path that an exclusion does not bypass.
 
 **B2 — Architecture guard**
 

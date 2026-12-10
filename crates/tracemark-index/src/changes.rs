@@ -412,7 +412,15 @@ fn git_text(root: &Path, args: &[&str]) -> Result<String> {
 
 /// Runs a read-only git command in `root`. Never through a shell.
 fn git(root: &Path, args: &[&str]) -> Result<Vec<u8>> {
-    let output = Command::new("git")
+    let mut command = Command::new("git");
+    // A windowed app (the desktop) would otherwise open a console for every
+    // git call. CREATE_NO_WINDOW is 0x08000000. The output is piped either way.
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000);
+    }
+    let output = command
         .arg("-C")
         .arg(root)
         // fsmonitor is a repository setting that can start another program.

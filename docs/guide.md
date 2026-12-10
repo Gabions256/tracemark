@@ -73,6 +73,8 @@ The agent can then find symbols, follow calls and review its own edits before ca
 
 - Calls are linked by name. A call written as `x.f()` is followed only when `x` is `this` or `self`.
 - Rust `Vec::new()` is not linked to a project function named `new`. A path call is linked only when that path is the owner of the symbol. `Self::f()` is linked only from a method.
+- JSX such as `<Card />` is not a call. A React component used only in JSX shows no callers; that does not mean it is unused.
+- `review` does not check imports. Renaming or deleting a file whose importers still use the old path is not flagged.
 - Rust calls inside macros (`println!`, `assert!`) are not seen.
 - `symbols`, `graph`, `explain` and `report` refuse a stale index, and they refuse an index that has never finished a scan. Scan again, or pass `--allow-stale` to read a finished scan that is now out of date. `--allow-stale` does not invent a scan that never happened.
 - Rust and Python imports are not resolved to files.

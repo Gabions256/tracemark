@@ -1065,6 +1065,9 @@ fn an_abandoned_recovery_lock_does_not_block_recovery() {
 
 #[test]
 fn two_processes_recovering_a_corrupt_file_leave_a_usable_database() {
+    // Qualification: these are two threads in this test process, not two
+    // operating-system processes. The lock is still the operating system's
+    // lock on each open file. A later check can repeat this with two processes.
     let root = project(
         "recover-race",
         &[("a.ts", b"function kept() {}\n" as &[u8])],

@@ -215,7 +215,7 @@ async function showDetail(id) {
   parts.push(
     section("Calls", calls.length, edgeList(calls, true)),
     section("Called from", called_by.length, edgeList(called_by, false)),
-    el("p", { class: "footnote", text: "Calls are linked by name. Member calls other than this/self are not linked. A Rust path such as Vec::new() is linked only when that path is the owner of a project symbol. Self::f() is linked only from a method. Calls inside macros are not found, so real usage can be wider." }));
+    el("p", { class: "footnote", text: "Calls are linked by name. Member calls other than this/self are not linked. A Rust path such as Vec::new() is linked only when that path is the owner of a project symbol. Self::f() is linked only from a method. JSX such as <Card /> is not a call. Calls inside macros are not found, so real usage can be wider." }));
   if (detail.skipped && detail.skipped.length) {
     parts.push(el("p", { class: "footnote", text: `Incomplete: ${detail.skipped.length} path(s) could not be read during this rescan.` }));
   }

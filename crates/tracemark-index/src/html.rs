@@ -108,7 +108,8 @@ pub fn render(report: &Report) -> String {
          <br><strong>Not seen.</strong> <code>x.f()</code> is linked only when the receiver is \
          <code>this</code> or <code>self</code>. A Rust path such as <code>Vec::new()</code> is \
          linked only when that path is the indexed owner of a project symbol. <code>Self::f()</code> \
-         is linked only from a method. Rust calls inside macros are not seen.</div>",
+         is linked only from a method. JSX such as <code>&lt;Card /&gt;</code> is not read as a call. \
+         Rust calls inside macros are not seen.</div>",
     );
 
     h.push_str(
