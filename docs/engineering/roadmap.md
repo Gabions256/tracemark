@@ -20,7 +20,7 @@ The original phases are kept so later work can be found. The order below is the 
 | 0 Reconnaissance | Know what 0.5.0 actually is | Done for this session. Inventory: [capability-inventory.md](capability-inventory.md). |
 | 1 Code intelligence | Correct links, fresh index, corpus | **In progress.** Path-qualified Rust calls, stale-index refusal, corrupt-index rebuild, corpus tests. |
 | 2 AI change intelligence | Symbol-level diff against an explicit baseline | **Partial, already shipped in 0.2.0–0.3.0.** Working tree versus one commit. Two-commit compare is deferred. |
-| 3 Change guard and architecture guard | Policies the developer writes down | **Deferred.** Needs a config format, validation, and tests that a violation cites the rule and the import. Default must be report, not block. |
+| 3 Change guard and architecture guard | Policies the developer writes down | **Partial.** Change guard is on this branch. Architecture guard is still deferred. |
 | 4 Test intelligence | Which tests, then authorised execution | **Deferred.** `no-test-calls` is only a name heuristic. Execution must wait for an explicit permission model. |
 | 5 Evidence reports | One document a person can re-read | **Deferred** until change guard and test recommendations exist to put in it. Today's `report` and `review --json` stay. |
 | 6 MCP | Stable tools, bounded results, guidance | **Partial, shipped in 0.4.0.** This branch adds one sentence to the server instructions. Client compatibility with Claude Code and Codex was not re-tested. The spec directory also has schema dates this server does not advertise (2025-11-25, 2026-07-28). |
@@ -246,15 +246,17 @@ Not kept from #21:
 
 ### Milestone B — implementation sequence
 
-Do not start this until the validation integration is accepted. Milestone A is accepted. Change Guard is not started in this change. One pull request per block, in this order, each with tests that fail before the change. No test execution, no new languages, no desktop redesign, no paid API.
+Milestone A is accepted and pull request #23 is merged. One pull request per block. No test execution, no new languages, no desktop redesign, no paid API.
 
 **B1 — Change guard**
 
-1. Add a policy file, for example `.tracemark/policy.toml`, parsed in `tracemark-index` and not by the CLI on its own. Invalid policy is an error before any finding. Default when the file is absent: warnings only, and the output says no policy was configured.
-2. The policy names allowed paths, protected paths, exclusions and explicit exceptions. A rename is evaluated on both the old path and the new path. A protected path is not bypassed by an exclusion or by an allowed-path rule. Only an explicit exception in the trusted, owner-approved policy may override protection. An uncommitted edit to the policy is not that trusted policy. The same path must not be allowed and protected; that is a policy error.
-3. Compare the working tree with the trusted baseline the policy names (a git commit, default `HEAD`). Report additions, modifications, deletions and renames. A change to the policy file itself is a finding, even when the path would otherwise be allowed.
-4. Enforcement is off until the policy sets it. Warnings are the default. Enforcement is a non-zero exit, not a claim that the change is correct.
-5. Tests: missing file, broken syntax, overlapping rules, a rename into a protected path, a rename out of one, a policy edit, and a protected path that an exclusion does not bypass.
+On this branch. The policy file is `.tracemark/policy.toml`, parsed in `tracemark-index`. See ADR 0011.
+
+1. Invalid or unsupported policy is an error before any finding. When the baseline has no policy, the output says nothing was authorised. That is a warning, not a pass.
+2. The policy names allowed paths, protected paths, exclusions and explicit exceptions. A rename is evaluated on both paths. A protected path is not bypassed by an exclusion or by an allowed-path rule. Only an explicit exception in the trusted policy may override protection, and the policy file itself cannot be excepted. The same pattern text cannot be both allowed and protected.
+3. With no `--base`, the baseline is discovered from the committed policy (`baseline`, or `HEAD`). That discovery is not independent owner approval. A working-tree edit is a finding and is not applied. `--base` uses the policy at the commit you name and does not follow a different recorded name. The full commit id is `pinned`. Any other name is `supplied`.
+4. `mode = "warn"` is the default and exits 0. `mode = "enforce"` exits 3 when a violation exists and the baseline was pinned or supplied. A discovered baseline lists the findings and does not exit 3. That is not a claim that an in-scope change is correct. A policy file in Git does not prove a person approved it.
+5. `review`, the desktop review screen and `tracemark_guard` use the same decision. Architecture guard is the next block. It is not part of this change.
 
 **B2 — Architecture guard**
 

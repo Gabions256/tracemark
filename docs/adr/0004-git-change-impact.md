@@ -13,7 +13,7 @@ Status: accepted (Milestone 1.4)
 3. The code is a module of `atlas-index` (`changes.rs`), not a new `atlas-git` crate.
 4. Changed symbols are found by parsing both versions of each changed file and comparing symbols keyed by qualified name, kind and occurrence. A different signature or parameter list is `SignatureChanged`; any other text difference is `BodyChanged`. These are `Syntax` evidence.
 5. Affected callers come from the index, rescanned first. Changed symbols use the linked call graph (`Inferred`). Removed symbols use call sites with the same name and a matching call form and language.
-6. Git safety: arguments are passed as a list, never through a shell. `--base` may not start with `-`, and is passed after `--end-of-options`. Only `rev-parse`, `diff`, `ls-files` and `cat-file` are run, with `core.fsmonitor=false`, `--no-ext-diff`, `--no-textconv`, `GIT_OPTIONAL_LOCKS=0` and `GIT_TERMINAL_PROMPT=0`.
+6. Git safety: arguments are passed as a list, never through a shell. `--base` may not start with `-`, and is passed after `--end-of-options`. The commands are `rev-parse`, `diff`, `ls-files`, `cat-file` and, for change guard, `merge-base --is-ancestor` (ADR 0011). They run with `core.fsmonitor=false`, `--no-ext-diff`, `--no-textconv`, `GIT_OPTIONAL_LOCKS=0` and `GIT_TERMINAL_PROMPT=0`.
 
 ## Why
 

@@ -1156,7 +1156,30 @@ fn index_gitignore_is_a_regular_file() {
     let meta = fs::symlink_metadata(&ignore).unwrap();
     assert!(meta.is_file());
     assert!(!meta.file_type().is_symlink());
-    assert_eq!(fs::read(&ignore).unwrap(), b"*\n");
+    assert_eq!(fs::read(&ignore).unwrap(), b"*\n!policy.toml\n");
+}
+
+#[test]
+fn an_old_star_gitignore_is_narrowed_and_a_custom_one_is_kept() {
+    let narrowed = project(
+        "gitignore-narrowed",
+        &[("a.ts", b"function a() {}\n" as &[u8])],
+    );
+    let ignore = narrowed.join(".tracemark/.gitignore");
+    fs::create_dir_all(ignore.parent().unwrap()).unwrap();
+    fs::write(&ignore, b"*\n").unwrap();
+    Index::open(&narrowed).unwrap();
+    assert_eq!(fs::read(&ignore).unwrap(), b"*\n!policy.toml\n");
+
+    let custom = project(
+        "gitignore-custom",
+        &[("a.ts", b"function a() {}\n" as &[u8])],
+    );
+    let custom_ignore = custom.join(".tracemark/.gitignore");
+    fs::create_dir_all(custom_ignore.parent().unwrap()).unwrap();
+    fs::write(&custom_ignore, b"keep-me\n").unwrap();
+    Index::open(&custom).unwrap();
+    assert_eq!(fs::read(&custom_ignore).unwrap(), b"keep-me\n");
 }
 
 #[cfg(unix)]

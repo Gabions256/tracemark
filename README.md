@@ -51,6 +51,7 @@ The binaries are not code-signed. Windows SmartScreen and macOS Gatekeeper may w
     tracemark explain function handleCheckout
     tracemark report --format html > report.html
     tracemark changes --base HEAD --depth 2
+    tracemark guard
     tracemark review --base main
     tracemark mcp --project .          # for AI coding agents, see below
 
@@ -58,9 +59,9 @@ From a checkout, replace `tracemark` with `cargo run -p tracemark-cli --`. Add `
 
 `scan` honours `.gitignore` files and a `.tracemarkignore` file (same syntax) anywhere inside the project. Ignore files above the project root, global git excludes and `.git/info/exclude` are not read, so the same tree indexes the same way on every machine. `.git`, `.tracemark`, `node_modules`, `target`, `dist`, `build`, `__pycache__`, `.venv` and `venv` are always skipped, even if an ignore file re-includes them. A malformed ignore rule is reported as a warning and not applied.
 
-`scan` writes its index to `<project>/.tracemark/index.db`. That folder ignores itself in git. A rescan reparses only files whose content changed. Nothing else in the project is touched. A database file SQLite rejects as corrupt, or as not a database, is replaced on the next open and rebuilt by the next scan. A locked database is still an error: the opener waits one second, then stops, and does not delete the file. If another process holds the recovery lock, the second open stops as well and does not replace the database. On Windows the other process can still have the database file open, so the process that holds the lock can also fail to delete it. Both opens then stop and leave the damaged file in place; the next open replaces it. A file that disappears between the check and the delete is treated as already removed. That lock is the operating system's lock on `.tracemark/index.db.recovering`, not the age of the file. A crash leaves the file behind, unlocked, and the next open continues. Delete that file only when you know no process is recovering, then run the command again. A disk or permission error replaces the file only when a full read shows it is not a SQLite database. A missing file, a short read, a permission error or any other unread header is not deleted. `.tracemark`, `.gitignore` inside it, `index.db`, and the journal, wal, shm and recovery-lock names are not followed when they are symbolic links, and a link is not deleted. This is not a guarantee that every race is closed: a link swapped in after the check can still be followed by SQLite, and removing a finished lock is not atomic with the check that the name is still ours.
+`scan` writes its index to `<project>/.tracemark/index.db`. That folder ignores the index files in git, and does not ignore `.tracemark/policy.toml`, so a change-guard policy can be committed. A checkout whose ignore file is still the old `*` is updated to `*` plus `!policy.toml` the next time the index is opened. Any other contents of that ignore file are left alone. A rescan reparses only files whose content changed. Nothing else in the project is touched. A database file SQLite rejects as corrupt, or as not a database, is replaced on the next open and rebuilt by the next scan. A locked database is still an error: the opener waits one second, then stops, and does not delete the file. If another process holds the recovery lock, the second open stops as well and does not replace the database. On Windows the other process can still have the database file open, so the process that holds the lock can also fail to delete it. Both opens then stop and leave the damaged file in place; the next open replaces it. A file that disappears between the check and the delete is treated as already removed. That lock is the operating system's lock on `.tracemark/index.db.recovering`, not the age of the file. A crash leaves the file behind, unlocked, and the next open continues. Delete that file only when you know no process is recovering, then run the command again. A disk or permission error replaces the file only when a full read shows it is not a SQLite database. A missing file, a short read, a permission error or any other unread header is not deleted. `.tracemark`, `.gitignore` inside it, `index.db`, and the journal, wal, shm and recovery-lock names are not followed when they are symbolic links, and a link is not deleted. This is not a guarantee that every race is closed: a link swapped in after the check can still be followed by SQLite, and removing a finished lock is not atomic with the check that the name is still ours.
 
-`symbols`, `graph`, `explain` and `report` read that index. They refuse to answer when no scan has finished, including after the database was replaced or rebuilt, and `--allow-stale` does not override that. If a supported file was added, edited or deleted since a finished scan, they stop and ask you to scan again. `--allow-stale` then prints the saved answers and a warning, even when that scan indexed no files. With `--json`, a refusal prints the error on stderr and no JSON document. A path the walk could not read is a warning (`the index may be incomplete`) and is omitted from the result; it does not by itself make the index stale. `changes`, `review` and `mcp` rescan before they answer. The MCP tools add a second text block starting with `Incomplete:` when some paths could not be read.
+`symbols`, `graph`, `explain` and `report` read that index. They refuse to answer when no scan has finished, including after the database was replaced or rebuilt, and `--allow-stale` does not override that. If a supported file was added, edited or deleted since a finished scan, they stop and ask you to scan again. `--allow-stale` then prints the saved answers and a warning, even when that scan indexed no files. With `--json`, a refusal prints the error on stderr and no JSON document. A path the walk could not read is a warning (`the index may be incomplete`) and is omitted from the result; it does not by itself make the index stale. `changes`, `review` and `mcp` rescan before they answer. `guard` opens the index, because every command does, but the path decision does not read the symbol tables. The MCP tools add a second text block starting with `Incomplete:` when some paths could not be read.
 
 A folder or file that cannot be read (for example, no permission) is skipped with a warning, and the summary says the index is incomplete (`skipped` in JSON). An unreadable project root is an error.
 
@@ -81,7 +82,7 @@ It does not say whether a change works, is correct, or is tested. Other limits:
 - A changed method also shows its class as body changed.
 - Only the working tree against one commit. Two commits cannot be compared with each other yet.
 
-git is run read-only (`rev-parse`, `diff`, `ls-files`, `cat-file`), never through a shell. A `--base` starting with `-` is rejected. The fsmonitor setting is switched off for these calls, so repository settings cannot start another program, and git's own index file is not rewritten.
+git is run read-only (`rev-parse`, `diff`, `ls-files`, `cat-file`, and `merge-base` for change guard), never through a shell. A `--base` starting with `-` is rejected. The fsmonitor setting is switched off for these calls, so repository settings cannot start another program, and git's own index file is not rewritten.
 
 ## Review a change before you approve it
 
@@ -95,6 +96,11 @@ git is run read-only (`rev-parse`, `diff`, `ls-files`, `cat-file`), never throug
 | `wide-impact` | medium | A changed function has 10 or more callers within `--depth`. |
 | `no-test-calls` | info | A new or changed function outside test code is not called by name from any test. |
 | `not-analysed` | info | A changed file Tracemark cannot read. |
+| `protected-path` | high | A changed path matches a protected pattern in the policy at `--base`. An allowed path or an exclusion does not override it. |
+| `outside-scope` | medium | A changed path is not allowed, protected or excluded by that policy. |
+| `policy-changed` | high | `.tracemark/policy.toml` was added, modified or deleted. The working-tree copy is not the policy that was applied. |
+| `unsafe-path` | high | A changed path is absolute or escapes the project. It is not treated as allowed. |
+| `protected-exception` | info | A protected path matches an exception in the trusted policy. That is visible, and it is not proof the change is correct. |
 
 The recommendation follows from the most severe finding:
 
@@ -110,7 +116,33 @@ Every finding lists the call sites behind it, each with its evidence class.
 It is structure only. Tracemark does not run, build or test the code, and no AI is involved. "No rule flagged a risk" is not a statement that the change is correct, and the output says so every time.
 
 - `--markdown` prints a pull-request comment, `--json` the full data.
-- `--fail-on blocker|high|medium` exits with code 3 when such a finding exists, for CI.
+- `--fail-on blocker|high|medium` exits with code 3 when such a finding exists, for CI. `review` also exits 3 when the trusted policy sets `enforce` and change guard found a violation.
+
+## Change guard
+
+`tracemark guard` compares the working tree with a policy file, `.tracemark/policy.toml`. The policy that counts is the copy committed at the baseline, not the copy in the working tree. An edit that widens `allowed`, drops `protected`, or adds an `exceptions` entry does not authorise itself.
+
+With no `--base`, the baseline is discovered from the committed policy's `baseline` field (or `HEAD` when the field is absent). That discovery is not independent owner approval. A policy file in Git does not prove a person approved it, and a commit id does not prove who created it. An agent can commit a protected edit, a weaker policy, or a new baseline, and a discovered check against the new tip does not see those commits. `--base <commit>` uses that commit and does not follow a different name written in the file. Pass the full commit id to pin it. A name such as `HEAD` or `HEAD^1` is the caller's comparison: enforcement can apply, and the name is not itself a pin. A baseline that is not an ancestor of `HEAD`, or whose own policy does not confirm that name, is an error. The check refuses it instead of using a newer policy.
+
+```toml
+version = 1
+mode = "warn"
+baseline = "HEAD"
+allowed = ["src/checkout/**"]
+protected = ["src/auth/**", "db/**"]
+exclude = ["dist/**"]
+exceptions = ["src/auth/README.md"]
+```
+
+This build reads version 1 only. `mode` is `warn` (the default) or `enforce`. Warn prints findings and exits 0. Enforce exits 3 when there is a violation and the baseline was pinned or supplied. A discovered baseline still lists the findings and does not exit 3. That exit means the policy was not satisfied. It does not mean an in-scope change is correct.
+
+Patterns use `/`. `*` matches inside one path segment. `**` matches any number of segments, including none, so `src/**` also matches a file whose path is exactly `src`. A trailing `/` matches that directory and everything under it. The same pattern text cannot appear in more than one of `allowed`, `protected` and `exclude`. A protected path is still reported when a broader allow or exclusion also matches it. Only `exceptions` can override protection, and an exception that matches `.tracemark/policy.toml` is rejected. Patterns are case-sensitive.
+
+A rename is judged on the old path and the new path. Two renames that share a destination and differ in source are both kept. Added, modified, deleted, renamed, copied, staged and untracked files are all listed. Patterns use `/`. On Windows, `\` is a separator. Elsewhere a backslash is part of the file name and is not turned into a directory. A path that is not valid UTF-8, or that contains a control character, is not treated as allowed. Gitignored untracked files other than the policy file are not listed. Untracked copies of the exact generated files `.tracemark/index.db` (and its journal, wal, shm and recovery lock) and `.tracemark/.gitignore` are omitted, unless a protected pattern matches them. A tracked change to those paths is reported. A nested file that only shares one of those names is not omitted. Git can hide a tracked file from the normal diff with assume-unchanged or skip-worktree. Those paths are reported as an incomplete check, not as a pass. This is not a filesystem sandbox or a complete activity monitor.
+
+A missing policy is a warning: nothing was authorised, and the command does not pretend the check passed. A malformed or unsupported policy at the baseline is an error, before any finding. A malformed policy that exists only in the working tree, with no baseline policy, is also an error. It is not treated as "no policy".
+
+`--json` prints the files, the findings, the matched pattern, `baseline_trust` (`pinned`, `supplied` or `discovered`), `enforcement_applied`, and the evidence class `StaticAnalysis`. The text output says the same limits.
 
 ### On every pull request
 
@@ -155,7 +187,8 @@ Claude Desktop, Cursor and other clients that read an `mcpServers` config:
 | `tracemark_graph` | What a symbol calls, or what calls it, with file:line:column. |
 | `tracemark_explain` | The structure of one function and the limits of that evidence. |
 | `tracemark_changes` | What changed since a commit, and what it may affect. |
-| `tracemark_review` | Rule-based findings and a recommendation for the change. |
+| `tracemark_review` | Rule-based findings, the change-guard result, and a recommendation for the change. |
+| `tracemark_guard` | Allowed, protected, excluded and exception decisions from the trusted policy. |
 | `tracemark_scan` | Re-index and report counts and warnings. |
 
 - **Fresh answers:** every query tool rescans changed files first, so answers include the agent's own latest edits.
@@ -210,7 +243,7 @@ All adapters are syntax-only (Tree-sitter). None type-checks or runs code.
 - Symbol ids change when a file is moved or a symbol is renamed. They survive edits inside the file.
 - Winget manifests are in the repository but not submitted. No crates.io package yet ([packaging](packaging/README.md)). Binaries are not code-signed, and there is no Linux ARM or Windows ARM build.
 - No AI explanations. Nothing records runtime behaviour, test results or coverage. `no-test-calls` only notices a direct call by name from a test file.
-- No approved-scope check (change guard) and no configurable architecture rules yet. `review` uses the six fixed rules in the table above.
+- Change guard does not check imports, and it does not decide whether an in-scope edit is correct. Architecture rules are not configurable yet. A discovered baseline is not owner approval. Pass `--base` with the commit the owner authorised to judge commits that may have moved the branch, the policy, or the recorded baseline. A commit id still does not prove who created it. Patterns are case-sensitive, so on a case-insensitive filesystem two names that differ only by case can be different patterns. Gitignored untracked files, other than the policy file, are not listed. assume-unchanged and skip-worktree paths are an incomplete check. Change guard is not a filesystem sandbox.
 
 Where the work stands, and what comes next, is in [docs/engineering/roadmap.md](docs/engineering/roadmap.md).
 

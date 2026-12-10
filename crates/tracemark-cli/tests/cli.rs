@@ -209,7 +209,8 @@ fn mcp_server_speaks_json_rpc_and_answers_with_evidence() {
             "tracemark_graph",
             "tracemark_explain",
             "tracemark_changes",
-            "tracemark_review"
+            "tracemark_review",
+            "tracemark_guard"
         ]
     );
 
@@ -477,4 +478,209 @@ fn mcp_says_when_a_rescan_could_not_read_a_path() {
     let note = content[1]["text"].as_str().unwrap();
     assert!(note.starts_with("Incomplete:"), "{note}");
     assert!(note.contains("hidden"), "{note}");
+}
+
+fn git_repo(name: &str) -> std::path::PathBuf {
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+    let git = |args: &[&str]| {
+        let ok = Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@localhost",
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "core.autocrlf=false",
+            ])
+            .args(args)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "git {args:?}");
+    };
+    git(&["init", "-q"]);
+    fs::create_dir_all(root.join(".tracemark")).unwrap();
+    fs::write(
+        root.join(".tracemark/policy.toml"),
+        "version = 1\nmode = \"warn\"\nbaseline = \"HEAD\"\nprotected = [\"src/auth/**\"]\nallowed = [\"src/checkout/**\"]\n",
+    )
+    .unwrap();
+    fs::create_dir_all(root.join("src/auth")).unwrap();
+    fs::write(
+        root.join("src/auth/login.ts"),
+        "export function login() {}\n",
+    )
+    .unwrap();
+    git(&["add", "-A"]);
+    git(&["commit", "-q", "-m", "base"]);
+    root
+}
+
+#[test]
+fn guard_outside_a_git_repository_fails_cleanly() {
+    let tmp = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let root = tmp.join("cli-guard-no-git");
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_tracemark"))
+        .args(["guard", "--project"])
+        .arg(&root)
+        .env("GIT_CEILING_DIRECTORIES", tmp)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("is not a commit in a git repository"),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn guard_warn_exits_zero_enforce_exits_three_and_json_names_the_evidence() {
+    let root = git_repo("cli-guard");
+    fs::write(
+        root.join("src/auth/login.ts"),
+        "export function login() { return 1; }\n",
+    )
+    .unwrap();
+    let warn = Command::new(env!("CARGO_BIN_EXE_tracemark"))
+        .args(["guard", "--project"])
+        .arg(&root)
+        .output()
+        .unwrap();
+    assert_eq!(
+        warn.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&warn.stderr)
+    );
+    let text = String::from_utf8_lossy(&warn.stdout);
+    assert!(text.contains("protected-path"), "{text}");
+    assert!(text.contains("not proof"), "{text}");
+
+    let json = Command::new(env!("CARGO_BIN_EXE_tracemark"))
+        .args(["guard", "--json", "--project"])
+        .arg(&root)
+        .output()
+        .unwrap();
+    assert_eq!(json.status.code(), Some(0));
+    let report: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    assert_eq!(report["trusted_policy"], true);
+    assert_eq!(report["blocked"], false);
+    assert_eq!(report["baseline_trust"], "discovered");
+    assert_eq!(report["enforcement_applied"], false);
+    assert_eq!(report["findings"][0]["evidence"], "StaticAnalysis");
+    assert!(report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|finding| finding["rule"] == "protected-path"));
+
+    fs::write(
+        root.join(".tracemark/policy.toml"),
+        "version = 1\nmode = \"enforce\"\nbaseline = \"HEAD\"\nprotected = [\"src/auth/**\"]\n",
+    )
+    .unwrap();
+    // The working-tree mode is not the trusted mode. Commit it, then edit the file.
+    let git = |args: &[&str]| {
+        assert!(Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@localhost",
+                "-c",
+                "commit.gpgsign=false",
+                "-c",
+                "core.autocrlf=false",
+            ])
+            .args(args)
+            .status()
+            .unwrap()
+            .success());
+    };
+    git(&["add", ".tracemark/policy.toml"]);
+    git(&["commit", "-q", "-m", "enforce"]);
+    fs::write(
+        root.join("src/auth/login.ts"),
+        "export function login() { return 2; }\n",
+    )
+    .unwrap();
+    let discovered = Command::new(env!("CARGO_BIN_EXE_tracemark"))
+        .args(["guard", "--project"])
+        .arg(&root)
+        .output()
+        .unwrap();
+    assert_eq!(
+        discovered.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&discovered.stderr)
+    );
+    let text = String::from_utf8_lossy(&discovered.stdout);
+    assert!(text.contains("protected-path"), "{text}");
+    assert!(text.contains("discovered"), "{text}");
+    assert!(text.contains("enforcement not applied"), "{text}");
+    let sha = Command::new("git")
+        .arg("-C")
+        .arg(&root)
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .unwrap();
+    let sha = String::from_utf8(sha.stdout).unwrap();
+    let sha = sha.trim();
+    let pinned = Command::new(env!("CARGO_BIN_EXE_tracemark"))
+        .args(["guard", "--json", "--base", sha, "--project"])
+        .arg(&root)
+        .output()
+        .unwrap();
+    assert_eq!(
+        pinned.status.code(),
+        Some(3),
+        "{}",
+        String::from_utf8_lossy(&pinned.stderr)
+    );
+    let pinned: serde_json::Value = serde_json::from_slice(&pinned.stdout).unwrap();
+    assert_eq!(pinned["baseline_trust"], "pinned");
+    assert_eq!(pinned["enforcement_applied"], true);
+    assert_eq!(pinned["blocked"], true);
+    let supplied = Command::new(env!("CARGO_BIN_EXE_tracemark"))
+        .args(["guard", "--base", "HEAD", "--project"])
+        .arg(&root)
+        .output()
+        .unwrap();
+    assert_eq!(supplied.status.code(), Some(3));
+}
+
+#[test]
+fn mcp_guard_reads_the_baseline_policy() {
+    let root = git_repo("cli-mcp-guard");
+    fs::write(root.join("src/sneak.ts"), "export function sneak() {}\n").unwrap();
+    let replies = mcp_session(
+        &root,
+        &[
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"test","version":"0"}}}"#,
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"tracemark_guard","arguments":{}}}"#,
+        ],
+    );
+    assert!(replies[0]["result"]["instructions"]
+        .as_str()
+        .unwrap()
+        .contains("uncommitted policy"));
+    let report = tool_json(&replies[1]);
+    assert_eq!(report["trusted_policy"], true);
+    assert!(report["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|finding| finding["rule"] == "outside-scope" && finding["path"] == "src/sneak.ts"));
 }
