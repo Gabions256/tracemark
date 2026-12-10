@@ -1,3 +1,6 @@
 /target
+/target-gnu
+/target-190
+/desktop/target-gnu
 # fixture dependency dir is tracked on purpose
 !fixtures/**/node_modules

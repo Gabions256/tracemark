@@ -71,7 +71,13 @@ runs:
         git rev-parse -q --verify 'HEAD^1' >/dev/null || git fetch -q --no-tags --deepen=1 origin
         out="$RUNNER_TEMP/tracemark-review.md"
         set +e
-        tracemark review --base 'HEAD^1' --depth "$DEPTH" --fail-on "$FAIL_ON" --markdown > "$out"
+        # Release 0.5.0 has no `evidence` command. A newer binary prints the
+        # engineering report. Both start with the same review heading.
+        if tracemark evidence --help >/dev/null 2>&1; then
+          tracemark evidence --base 'HEAD^1' --depth "$DEPTH" --fail-on "$FAIL_ON" --format markdown > "$out"
+        else
+          tracemark review --base 'HEAD^1' --depth "$DEPTH" --fail-on "$FAIL_ON" --markdown > "$out"
+        fi
         status=$?
         set -e
         if [ "$status" -ne 0 ] && [ "$status" -ne 3 ]; then

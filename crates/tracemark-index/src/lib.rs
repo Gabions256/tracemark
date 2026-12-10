@@ -7,6 +7,7 @@
 
 mod architecture;
 mod changes;
+mod evidence;
 mod guard;
 mod html;
 mod policy;
@@ -26,6 +27,10 @@ use tracemark_parser::LanguageAdapter;
 
 pub use architecture::{ArchitectureRelationship, ArchitectureReport, ArchitectureRule};
 pub use changes::{Change, ChangeReport, FileChange, SymbolChange};
+pub use evidence::{
+    render_engineering_markdown, save_engineering_report, AttentionItem, EngineeringReport,
+    REPORT_SCHEMA_VERSION,
+};
 pub use guard::{GuardFile, GuardFinding, GuardMode, GuardReport};
 pub use html::render as render_html;
 pub use policy::POLICY_PATH;
@@ -88,7 +93,9 @@ pub const IGNORE_FILE: &str = ".tracemarkignore";
 //    drops links that matched a qualified call on the last name alone.
 // 5: `scan_state` records that a scan committed. An empty database is then
 //    distinguishable from a scanned project that had no supported files.
-const SCHEMA_VERSION: i64 = 5;
+/// SQLite cache schema. This is not the engineering-report schema and not the package version.
+pub const INDEX_SCHEMA_VERSION: i64 = 5;
+const SCHEMA_VERSION: i64 = INDEX_SCHEMA_VERSION;
 /// How long a second process waits for a lock before the error is returned.
 /// Longer than a momentary lock, shorter than hanging a query on a stuck writer.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(1);

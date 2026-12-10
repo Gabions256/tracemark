@@ -232,17 +232,21 @@ const RECOMMENDATION = {
   NoRuleFlagged: ["No rule flagged a risk", "✓"],
 };
 
+let shownReport = null;
+
 $("review-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   $("run-review").disabled = true;
-  const review = await busy("Reviewing the change…", () => invoke("review", { base: $("base").value }));
+  const view = await busy("Reviewing the change…", () => invoke("evidence", { base: $("base").value }));
   $("run-review").disabled = false;
-  if (!review) return;
-  renderReview(review);
-  status(`Review done: ${review.findings.length} finding(s).`, "ok");
+  if (!view) return;
+  shownReport = view;
+  renderReview(view.report);
+  status(`Review done: ${view.report.review.findings.length} finding(s).`, "ok");
 });
 
-function renderReview(review) {
+function renderReview(report) {
+  const review = report.review || report;
   const [label, icon] = RECOMMENDATION[review.recommendation] || [review.recommendation, "•"];
   const counts = {};
   for (const f of review.findings) counts[f.severity] = (counts[f.severity] || 0) + 1;
@@ -258,6 +262,26 @@ function renderReview(review) {
             el("span", { class: `pill sev-${s.toLowerCase()}`, text: `${counts[s]} ${s.toLowerCase()}` }))))),
     el("p", { class: "muted", text: `Compared with ${review.changes.base} (${short}) · ${review.changes.files.length} file(s) changed` }),
   ];
+  if (report.outcome) {
+    const source = report.source && report.source.combined ? report.source.combined : {};
+    parts.splice(1, 0, el("p", { class: "muted", text:
+      `Outcome ${report.outcome.code}. Approval: no. Tests executed: ${report.verification.tests_executed}. Runtime coverage: ${report.verification.runtime_coverage}. Source ${source.status || "unknown"} ${source.digest || "none"}. HEAD does not describe uncommitted bytes. A digest does not authenticate a person.` }));
+  }
+  if (shownReport) {
+    parts.push(el("p", {}, el("button", {
+      class: "btn",
+      type: "button",
+      text: "Save report on this computer",
+      onclick: () => {
+        busy("Saving the report…", () => invoke("save_evidence", {
+          markdown: shownReport.markdown,
+          json: shownReport.json,
+        })).then((message) => {
+          if (message) status(message, "ok");
+        });
+      },
+    })));
+  }
   if (review.guard) {
     const guard = review.guard;
     const trust = guard.baseline_trust || "unknown";
