@@ -12,6 +12,7 @@ use tracemark_domain::Evidence;
 
 use crate::architecture::ArchitectureReport;
 use crate::guard::{self, GuardReport};
+use crate::recommend::TestReport;
 use crate::{Change, ChangeReport, Edge, Index, Result};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -180,6 +181,8 @@ pub struct Review {
     /// Path decision for the same baseline. An absent policy does not add a
     /// review finding; the report still says nothing was authorised.
     pub guard: GuardReport,
+    /// Existing tests the evidence connects to this change. Nothing was executed.
+    pub tests: TestReport,
     pub limitations: Vec<&'static str>,
 }
 
@@ -190,6 +193,7 @@ const LIMITATIONS: &[&str] = &[
     "JSX such as `<Card />` is not read as a call, so a React component used only in JSX shows no callers.",
     "Review does not itself decide import boundaries. Architecture guard, on the same trusted policy, checks relative JavaScript and TypeScript imports. Package names, aliases, tsconfig paths, Rust and Python imports are not resolved as architectural relationships. An unresolved import is not a pass.",
     "`no-test-calls` looks for direct calls by name from test files. A function tested indirectly is still listed.",
+    "Test recommendations name existing JavaScript and TypeScript tests. They were not executed. Tests executed: 0. A recommendation is not coverage or proof the change is correct.",
 ];
 
 /// Most findings list their call sites; cap them to keep output readable.
@@ -200,6 +204,7 @@ impl Index {
     pub fn review(&mut self, base: &str, depth: u32) -> Result<Review> {
         let guard = self.guard(Some(base))?;
         let changes = self.changes(base, depth.max(1))?;
+        let tests = self.tests(base)?;
         let touched: HashSet<&str> = changes.files.iter().map(|f| f.path.as_str()).collect();
         let mut findings = Vec::new();
         for item in &guard.findings {
@@ -381,6 +386,7 @@ impl Index {
             rules: RULES,
             changes,
             guard,
+            tests,
             limitations,
         })
     }
@@ -483,6 +489,44 @@ pub fn render_markdown(review: &Review) -> String {
         "Architecture guard: {}.\n\n",
         review.guard.architecture.summary()
     ));
+    out.push_str(&format!("Tests: {}.\n\n", review.tests.summary()));
+    out.push_str(&format!("{}\n\n", review.tests.outcome_note));
+    let shown = review.tests.recommendations.iter().take(20);
+    let shown_count = shown.len();
+    if shown_count > 0 {
+        out.push_str("| Test | Strength | Why | Evidence |\n| --- | --- | --- | --- |\n");
+        for item in review.tests.recommendations.iter().take(20) {
+            let reason = item
+                .reasons
+                .first()
+                .map(|r| r.message.as_str())
+                .unwrap_or("No reason was recorded.");
+            let reason = reason.replace(['`', '|'], "'").replace(['\n', '\r'], " ");
+            let evidence = item
+                .reasons
+                .first()
+                .map(|r| r.evidence.label())
+                .unwrap_or("unknown");
+            out.push_str(&format!(
+                "| {} | {} | {} | {} |\n",
+                code(&item.path),
+                item.class.label(),
+                reason,
+                evidence
+            ));
+        }
+        out.push('\n');
+        if review.tests.recommendations.len() > 20 {
+            out.push_str("Test recommendations were cut short in this comment. The JSON report has the rest.\n\n");
+        }
+    }
+    if !review.tests.rejections.is_empty() {
+        out.push_str("Similar names that were not recommended:\n\n");
+        for item in review.tests.rejections.iter().take(10) {
+            out.push_str(&format!("- {} {}\n", code(&item.path), item.message));
+        }
+        out.push('\n');
+    }
     let arch_rows: Vec<_> = review
         .guard
         .architecture

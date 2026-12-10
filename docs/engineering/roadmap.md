@@ -250,7 +250,7 @@ Milestone A is accepted and pull request #23 is merged. One pull request per blo
 
 **B1 — Change guard**
 
-On this branch. The policy file is `.tracemark/policy.toml`, parsed in `tracemark-index`. See ADR 0011.
+Merged in pull request #24. The policy file is `.tracemark/policy.toml`, parsed in `tracemark-index`. See ADR 0011.
 
 1. Invalid or unsupported policy is an error before any finding. When the baseline has no policy, the output says nothing was authorised. That is a warning, not a pass.
 2. The policy names allowed paths, protected paths, exclusions and explicit exceptions. A rename is evaluated on both paths. A protected path is not bypassed by an exclusion or by an allowed-path rule. Only an explicit exception in the trusted policy may override protection, and the policy file itself cannot be excepted. The same pattern text cannot be both allowed and protected.
@@ -260,7 +260,7 @@ On this branch. The policy file is `.tracemark/policy.toml`, parsed in `tracemar
 
 **B2 — Architecture guard**
 
-On this branch. The rules are an `architecture` array in the same `.tracemark/policy.toml`. See ADR 0012. The index schema stays 5.
+Merged in pull request #25. The rules are an `architecture` array in the same `.tracemark/policy.toml`. See ADR 0012. The index schema stays 5.
 
 1. Relative JavaScript and TypeScript imports are resolved with the candidates the index already uses. There is no second graph and no TypeScript compiler.
 2. Each row names the rule, the file, the line and column, the specifier, the resolved path when there is one, the evidence class, which copy was read (`both`, `index` or `working-tree`) and the comparison with the baseline (`introduced`, `existing`, `removed`, `uncertain`).
@@ -270,12 +270,16 @@ On this branch. The rules are an `architecture` array in the same `.tracemark/po
 
 **B3 — Test intelligence**
 
-1. For a changed file or symbol, list existing tests that might cover it. Start with JavaScript and TypeScript.
-2. Label each suggestion: linked (a call edge), inferred (a name match), filename heuristic, or unknown. Do not run the tests.
-3. Add a small set of fixtures with a hand-written label of which tests are relevant. Report precision and recall against those labels in the test output. A low score is a result, not something to hide by widening the heuristic.
-4. Tests: a direct call from a test, a name collision that must stay inferred, a filename-only match, and a change with no suggestion (unknown, not "no tests exist").
+On this branch. `tracemark tests` recommends existing JavaScript and TypeScript tests. It does not run them. See ADR 0013. The index schema stays 5.
+
+1. One engine in `tracemark-index`. The CLI, review text, JSON, Markdown, `tracemark_tests` and the desktop review screen read that result. Test rows do not change the review recommendation or its exit code.
+2. `linked` is a resolved relative import, or the test file itself is in the change. `inferred` is a chain of at most 3 resolved relative imports, or a name-matched call that is attached only when an import already reaches the file. `heuristic` is an equal convention key and stays domain evidence `Inferred`. `unknown` is the outcome when no recommendation was established. That is not "no tests are necessary".
+3. `require()`, package names, aliases, unsupported path forms and `import()` without a string are not resolved. They are not a pass. The index and the working tree are not collapsed. A symlink is not followed. Gitignored tests are not listed.
+4. A hand-labelled corpus of 25 scenarios is scored in `benchmark_measures_precision_recall_and_f1`. The locked result is 18 true positives, 0 false positives and 5 false negatives (precision 1, recall 18/23, F1 36/41). The five misses are an alias, a chain longer than 3 hops, `require()`, `import()` without a string, and a test file that could not be read. The corpus is synthetic. It is not real-world accuracy. The numbers are in `docs/benchmarks/test-intelligence.md`.
 
 **B4 — Versioned engineering evidence report**
+
+Not started. Do not implement it in the test-intelligence pull request.
 
 1. One struct in `tracemark-index`. JSON and Markdown are renderings of that struct, not two sources of truth.
 2. Fields: schema version, engine version, baseline identity, source-state identity, index freshness, changed files and symbols, dependency impact from the links that exist, scope findings, architecture findings, recommended tests, evidence classes, checks that were not run, and the analysis limitations.

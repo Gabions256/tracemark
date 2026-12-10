@@ -7,7 +7,7 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand, ValueEnum};
 
 mod mcp;
-use tracemark_index::{Direction, Edge, GuardReport, Index, Review, Severity};
+use tracemark_index::{Direction, Edge, GuardReport, Index, Review, Severity, TestReport};
 
 #[derive(Parser)]
 #[command(
@@ -75,6 +75,14 @@ enum Command {
         /// pin the comparison.
         #[arg(long)]
         base: Option<String>,
+    },
+    /// Recommend existing JavaScript and TypeScript tests for a change.
+    /// Does not run tests, install dependencies, or read test results.
+    /// Tests executed: 0. A recommendation is not coverage.
+    Tests {
+        /// Commit to compare the working tree with.
+        #[arg(long, default_value = "HEAD")]
+        base: String,
     },
     /// Review the change since a git commit: findings from fixed rules, the
     /// trusted change-guard and architecture policy, and a recommendation.
@@ -252,6 +260,22 @@ fn print_review(review: &Review) {
         "Architecture guard: {}.",
         review.guard.architecture.summary()
     );
+    println!("Tests: {}.", review.tests.summary());
+    println!("{}", review.tests.outcome_note);
+    for item in review.tests.recommendations.iter().take(20) {
+        let why = item
+            .reasons
+            .first()
+            .map(|reason| reason.message.as_str())
+            .unwrap_or("No reason was recorded.");
+        println!("  {} {}  {why}", item.class.label(), item.path);
+    }
+    if review.tests.recommendations.len() > 20 {
+        println!("  Further test recommendations were cut short. JSON has the rest.");
+    }
+    for item in review.tests.rejections.iter().take(5) {
+        println!("  not recommended: {}  {}", item.path, item.message);
+    }
     for f in &review.findings {
         let place = if f.line > 0 {
             format!("{}:{}", f.path, f.line)
@@ -288,6 +312,62 @@ Limitations:"
     }
 }
 
+fn print_tests(report: &TestReport) {
+    let short = report.base_commit.get(..7).unwrap_or(&report.base_commit);
+    println!(
+        "Tests compared the working tree with {} ({short}).",
+        report.base
+    );
+    println!("{}.", report.summary());
+    println!("{}", report.outcome_note);
+    if report.recommendations.is_empty() {
+        println!("No test was recommended.");
+    }
+    for item in report.recommendations.iter().take(40) {
+        println!(
+            "\n{} {}  {}",
+            item.class.label(),
+            item.path,
+            item.test_name.as_deref().unwrap_or("(file)")
+        );
+        for reason in &item.reasons {
+            println!(
+                "  {}  {}  {}  [{}]  {}",
+                reason.class.label(),
+                reason.relationship,
+                reason.changed_path,
+                reason.evidence.label(),
+                reason.source
+            );
+            if !reason.chain.is_empty() {
+                println!("  chain: {}", reason.chain.join(" -> "));
+            }
+            if !reason.changed_symbols.is_empty() {
+                println!("  symbols: {}", reason.changed_symbols.join(", "));
+            }
+            println!("  {}", reason.message);
+            println!("  {}", reason.uncertainty);
+        }
+    }
+    if report.recommendations.len() > 40 {
+        println!("\nFurther test recommendations were cut short. JSON has the rest.");
+    }
+    if !report.rejections.is_empty() {
+        println!("\nNot recommended:");
+        for item in report.rejections.iter().take(20) {
+            println!("  {}  {}  {}", item.class, item.path, item.message);
+        }
+    }
+    println!(
+        "\nTests executed: {}. Test results: {}. Runtime coverage: {}.",
+        report.tests_executed, report.test_results, report.runtime_coverage
+    );
+    println!("\nLimitations:");
+    for limitation in &report.limitations {
+        println!("- {limitation}");
+    }
+}
+
 fn print_edges(edges: &[Edge]) {
     for e in edges {
         println!(
@@ -308,6 +388,7 @@ fn run(cli: Cli) -> tracemark_index::Result<()> {
             | Command::Changes { .. }
             | Command::Review { .. }
             | Command::Guard { .. }
+            | Command::Tests { .. }
             | Command::Mcp
     );
     if !scans && !Index::exists(&root) {
@@ -510,6 +591,14 @@ fn run(cli: Cli) -> tracemark_index::Result<()> {
                 // exit() skips destructors, so flush what was printed first.
                 std::io::Write::flush(&mut std::io::stdout())?;
                 std::process::exit(3);
+            }
+        }
+        Command::Tests { base } => {
+            let report = index.tests(&base)?;
+            if cli.json {
+                print_json(&report)?;
+            } else {
+                print_tests(&report);
             }
         }
         Command::Guard { base } => {

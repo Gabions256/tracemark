@@ -521,15 +521,49 @@ impl<'a> Walk<'a> {
         };
         if let Some((name, form, qualifier)) = callee {
             let form = if is_new { CallForm::New } else { form };
+            let title = self.test_title(node, name, form);
             self.out.calls.push(CallSite {
                 caller_id: self.scopes.iter().rev().find_map(|s| s.id.clone()),
                 callee: name.to_string(),
                 qualifier: qualifier.map(str::to_string),
                 form,
                 range: range(node),
+                title,
             });
         }
         true
+    }
+
+    /// `it("name")`, `test("name")` and `describe("name")` only.
+    /// A template with `${...}` is not a fixed title. `it.only("name")`
+    /// is a member call and is not given a title.
+    fn test_title(&self, node: Node, name: &str, form: CallForm) -> Option<String> {
+        if self.family != Family::Script || form != CallForm::Bare {
+            return None;
+        }
+        if !matches!(name, "it" | "test" | "describe") {
+            return None;
+        }
+        let args = node.child_by_field_name("arguments")?;
+        let mut cursor = args.walk();
+        for child in args.children(&mut cursor) {
+            match child.kind() {
+                "(" | "," | ")" | "comment" => continue,
+                "string" | "template_string" => {
+                    let raw = self.text(child)?;
+                    if raw.contains("${") {
+                        return None;
+                    }
+                    let trimmed = raw.trim_matches(['"', '\'', '`']).trim();
+                    if trimmed.is_empty() {
+                        return None;
+                    }
+                    return Some(trimmed.to_string());
+                }
+                _ => return None,
+            }
+        }
+        None
     }
 
     fn symbol(&mut self, node: Node, depth: usize) {
@@ -858,6 +892,47 @@ mod tests {
         let a = analyze("function ok() {}\nfunction broken( {\n");
         assert_eq!(a.parse_status, ParseStatus::ParsedWithErrors);
         assert!(!a.diagnostics.is_empty());
+        assert!(a.symbols.iter().any(|s| s.name == "ok"));
+    }
+
+    #[test]
+    fn script_test_titles_come_from_string_literals() {
+        let a = analyze(
+            "describe(\"checkout\", () => {\n\
+             it(\"pays the total\", () => {});\n\
+             test('refunds', () => {});\n\
+             it(`fixed`, () => {});\n\
+             it(name, () => {});\n\
+             it(`template ${x}`, () => {});\n\
+             it.only(\"skipped\", () => {});\n\
+             });\n",
+        );
+        let titles: Vec<_> = a
+            .calls
+            .iter()
+            .map(|c| (c.callee.as_str(), c.title.as_deref()))
+            .collect();
+        assert_eq!(
+            titles,
+            vec![
+                ("describe", Some("checkout")),
+                ("it", Some("pays the total")),
+                ("test", Some("refunds")),
+                ("it", Some("fixed")),
+                ("it", None),
+                ("it", None),
+                ("only", None),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_broken_test_call_does_not_invent_a_title() {
+        let nested = analyze("it(\nfunction ok() {}\n");
+        assert!(nested.calls.iter().all(|c| c.title.is_none()));
+        let a = analyze("function ok() {}\nit(\n");
+        assert_eq!(a.parse_status, ParseStatus::ParsedWithErrors);
+        assert!(a.calls.iter().all(|c| c.title.is_none()));
         assert!(a.symbols.iter().any(|s| s.name == "ok"));
     }
 

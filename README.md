@@ -52,6 +52,7 @@ The binaries are not code-signed. Windows SmartScreen and macOS Gatekeeper may w
     tracemark report --format html > report.html
     tracemark changes --base HEAD --depth 2
     tracemark guard
+    tracemark tests --base HEAD
     tracemark review --base main
     tracemark mcp --project .          # for AI coding agents, see below
 
@@ -61,7 +62,7 @@ From a checkout, replace `tracemark` with `cargo run -p tracemark-cli --`. Add `
 
 `scan` writes its index to `<project>/.tracemark/index.db`. That folder ignores the index files in git, and does not ignore `.tracemark/policy.toml`, so a change-guard policy can be committed. A checkout whose ignore file is still the old `*` is updated to `*` plus `!policy.toml` the next time the index is opened. Any other contents of that ignore file are left alone. A rescan reparses only files whose content changed. Nothing else in the project is touched. A database file SQLite rejects as corrupt, or as not a database, is replaced on the next open and rebuilt by the next scan. A locked database is still an error: the opener waits one second, then stops, and does not delete the file. If another process holds the recovery lock, the second open stops as well and does not replace the database. On Windows the other process can still have the database file open, so the process that holds the lock can also fail to delete it. Both opens then stop and leave the damaged file in place; the next open replaces it. A file that disappears between the check and the delete is treated as already removed. That lock is the operating system's lock on `.tracemark/index.db.recovering`, not the age of the file. A crash leaves the file behind, unlocked, and the next open continues. Delete that file only when you know no process is recovering, then run the command again. A disk or permission error replaces the file only when a full read shows it is not a SQLite database. A missing file, a short read, a permission error or any other unread header is not deleted. `.tracemark`, `.gitignore` inside it, `index.db`, and the journal, wal, shm and recovery-lock names are not followed when they are symbolic links, and a link is not deleted. This is not a guarantee that every race is closed: a link swapped in after the check can still be followed by SQLite, and removing a finished lock is not atomic with the check that the name is still ours.
 
-`symbols`, `graph`, `explain` and `report` read that index. They refuse to answer when no scan has finished, including after the database was replaced or rebuilt, and `--allow-stale` does not override that. If a supported file was added, edited or deleted since a finished scan, they stop and ask you to scan again. `--allow-stale` then prints the saved answers and a warning, even when that scan indexed no files. With `--json`, a refusal prints the error on stderr and no JSON document. A path the walk could not read is a warning (`the index may be incomplete`) and is omitted from the result; it does not by itself make the index stale. `changes`, `review` and `mcp` rescan before they answer. `guard` opens the index, because every command does, but the path decision does not read the symbol tables. The MCP tools add a second text block starting with `Incomplete:` when some paths could not be read.
+`symbols`, `graph`, `explain` and `report` read that index. They refuse to answer when no scan has finished, including after the database was replaced or rebuilt, and `--allow-stale` does not override that. If a supported file was added, edited or deleted since a finished scan, they stop and ask you to scan again. `--allow-stale` then prints the saved answers and a warning, even when that scan indexed no files. With `--json`, a refusal prints the error on stderr and no JSON document. A path the walk could not read is a warning (`the index may be incomplete`) and is omitted from the result; it does not by itself make the index stale. `changes`, `review` and `mcp` rescan before they answer. `guard` and `tests` open the index, because every command does, but those two decisions do not read the symbol tables. `tests` reads git and the files. The MCP tools add a second text block starting with `Incomplete:` when some paths could not be read. `tracemark_tests` does not scan and does not run tests.
 
 A folder or file that cannot be read (for example, no permission) is skipped with a warning, and the summary says the index is incomplete (`skipped` in JSON). An unreadable project root is an error.
 
@@ -113,7 +114,7 @@ The recommendation follows from the most severe finding:
 
 Every finding lists the call sites behind it, each with its evidence class.
 
-It is structure only. Tracemark does not run, build or test the code, and no AI is involved. "No rule flagged a risk" is not a statement that the change is correct, and the output says so every time.
+It is structure only. Tracemark does not run, build or test the code, and no AI is involved. "No rule flagged a risk" is not a statement that the change is correct, and the output says so every time. The same review also prints test recommendations from `tracemark tests`. Those rows do not change the recommendation above and do not change the exit code. Tests executed stays 0.
 
 - `--markdown` prints a pull-request comment, `--json` the full data.
 - `--fail-on blocker|high|medium` exits with code 3 when such a finding exists, for CI. `review` also exits 3 when the trusted policy sets `enforce` and change guard found a violation, or architecture guard found a newly introduced violation. An existing architecture violation is listed and does not by itself exit 3.
@@ -186,6 +187,30 @@ Each row also has a comparison: `introduced`, `existing`, `removed`, `uncertain`
 
 `tracemark review`, its Markdown and JSON, the desktop review screen and `tracemark_guard` show this same report. An introduced violation is also a review finding, at the rule's severity. An existing violation is a review finding at info, so the recommendation does not treat it as a new defect. The architecture report still keeps the rule's severity.
 
+## Test recommendations
+
+`tracemark tests --base <commit>` answers which existing JavaScript and TypeScript tests to consider for a change, and why. The default base is `HEAD`. It does not run those tests, install dependencies, evaluate a test config, or read a test result. Tests executed is 0. Test results are not available. Runtime coverage was not measured. A recommendation is not coverage and not proof the change is correct.
+
+The same result is included in `tracemark review` (text, `--json` and `--markdown`), the desktop review screen, and the read-only MCP tool `tracemark_tests`. There is one engine. Test rows do not change the review recommendation or its exit code.
+
+A test file is recognised by name: `*.test.js`, `*.test.jsx`, `*.test.ts`, `*.test.tsx`, `*.spec.js`, `*.spec.jsx`, `*.spec.ts`, `*.spec.tsx`, and a path under `__tests__`, `tests`, `test` or `spec`. That is a filename convention. Jest, Vitest and Node's test runner are not detected, and no package script is run. A case title is kept only when `it` or `test` is called with a plain string. `describe` is a suite title. The recommendation names the file. `test_name` is null. A title is not proof that case reaches the change. `it.only` and a template with `${` have no title. A title is not invented when only the file is known.
+
+Recommendation strength is not the domain evidence class:
+
+| Strength | Meaning | Domain evidence |
+| --- | --- | --- |
+| `linked` | The test file imports the changed module by a resolved relative path, or the test file itself is in the change. | `StaticAnalysis` for the import. The changed test file is in the git diff. |
+| `inferred` | A resolved relative import chain reaches the change, within 3 hops from the test file. A name-matched call is added only when an import already reaches that file. | `StaticAnalysis` for the chain. `Inferred` for the name. |
+| `heuristic` | The convention key matches. The key drops one of `__tests__`, `tests`, `test` or `spec`, a trailing `.test` or `.spec`, and a leading `src/`. | `Inferred`. Not a compiler result. |
+
+A similar name with a different key is rejected. It is not a recommendation. A bare name match without a resolved import is rejected. `require()`, a package name, an alias, a backslash, a leading `/`, a `:` in a specifier, and `import()` without a string are not resolved. They make the check incomplete. They are not a link and not a pass.
+
+Ordering is `linked`, then `inferred`, then `heuristic`, then the test path. One test is one row. Extra reasons stay on that row. The index and the working tree are not collapsed: a relationship that exists in only one copy is kept, and `source` is `both`, `index` or `working-tree`. Added, modified, deleted, renamed and copied files are handled. A deleted test file can be listed, and the message says it cannot be run. When no recommendation was established, the outcome is `unknown`. That does not mean no tests are necessary.
+
+`complete` is false when a file was skipped, a chain was longer than 3 hops, a symlink was not followed, or an import could not be resolved. A symlink, including an ancestor directory, is not followed. Gitignored tests are not listed. The result is computed when you ask. It is not stored, and the index schema stays 5.
+
+The hand-labelled corpus and its precision, recall and F1 are in [docs/benchmarks/test-intelligence.md](docs/benchmarks/test-intelligence.md). That corpus is synthetic. It is not a measure of real-world accuracy. `examples/test-intelligence` is a small TypeScript tree used to show the command. Its tests are not executed.
+
 ### On every pull request
 
 Add `.github/workflows/tracemark.yml` to any repository:
@@ -229,11 +254,12 @@ Claude Desktop, Cursor and other clients that read an `mcpServers` config:
 | `tracemark_graph` | What a symbol calls, or what calls it, with file:line:column. |
 | `tracemark_explain` | The structure of one function and the limits of that evidence. |
 | `tracemark_changes` | What changed since a commit, and what it may affect. |
-| `tracemark_review` | Rule-based findings, the change-guard result, the architecture-guard result, and a recommendation for the change. |
+| `tracemark_review` | Rule-based findings, the change-guard result, the architecture-guard result, test recommendations, and a recommendation for the change. |
+| `tracemark_tests` | Existing JavaScript and TypeScript tests to consider for a change, with the evidence for each. Does not run them. `tests_executed` is 0. |
 | `tracemark_guard` | Allowed, protected, excluded, exception and architecture decisions from the trusted policy. |
 | `tracemark_scan` | Re-index and report counts and warnings. |
 
-- **Fresh answers:** every query tool rescans changed files first, so answers include the agent's own latest edits.
+- **Fresh answers:** every query tool rescans changed files first, except `tracemark_tests`, which reads git and the files and does not scan. Answers include the agent's own latest edits. `tracemark_tests` does not run tests.
 - **Evidence labels:** results carry the same evidence classes as the CLI. The server's instructions tell the agent to treat `Inferred` links as leads to verify.
 - **Scope and privacy:** the server answers only for the project given at start, and it cannot be pointed at other folders. It makes no network calls, and nothing it sees leaves the machine (the agent itself may send its results to its own AI provider).
 - **Large results:** results over 500 items are cut, and say so (`truncated`).
@@ -284,7 +310,7 @@ All adapters are syntax-only (Tree-sitter). None type-checks or runs code.
 - No documentation comments.
 - Symbol ids change when a file is moved or a symbol is renamed. They survive edits inside the file.
 - Winget manifests are in the repository but not submitted. No crates.io package yet ([packaging](packaging/README.md)). Binaries are not code-signed, and there is no Linux ARM or Windows ARM build.
-- No AI explanations. Nothing records runtime behaviour, test results or coverage. `no-test-calls` only notices a direct call by name from a test file.
+- No AI explanations. Nothing records runtime behaviour, test results or coverage. `tracemark tests` recommends existing JavaScript and TypeScript tests and does not run them. A recommendation is not coverage. Package names, aliases, `require()` and `import()` without a string are not resolved. Traversal stops after 3 resolved relative imports. Jest, Vitest and Node's runner are not detected. `no-test-calls` is still only a name check. The synthetic benchmark is not real-world accuracy.
 - Change guard does not decide whether an in-scope edit is correct. Architecture guard does not decide whether the software is correct or secure. A discovered baseline is not owner approval. Pass `--base` with the commit the owner authorised to judge commits that may have moved the branch, the policy, or the recorded baseline. A commit id still does not prove who created it. Patterns are case-sensitive, so on a case-insensitive filesystem two names that differ only by case can be different patterns. Gitignored untracked files, other than the policy file, are not listed. assume-unchanged and skip-worktree paths are an incomplete check. Neither check is a filesystem sandbox. Package imports, aliases and Rust or Python imports are not architectural passes.
 
 Where the work stands, and what comes next, is in [docs/engineering/roadmap.md](docs/engineering/roadmap.md).

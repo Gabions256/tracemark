@@ -10,6 +10,7 @@ mod changes;
 mod guard;
 mod html;
 mod policy;
+mod recommend;
 mod review;
 
 use std::collections::{HashMap, HashSet};
@@ -28,6 +29,10 @@ pub use changes::{Change, ChangeReport, FileChange, SymbolChange};
 pub use guard::{GuardFile, GuardFinding, GuardMode, GuardReport};
 pub use html::render as render_html;
 pub use policy::POLICY_PATH;
+pub use recommend::{
+    DiscoveredTest, TestCase, TestRecommendation, TestRejection, TestReport, TestStrength,
+    UnsupportedRelationship,
+};
 pub use review::{render_markdown, Finding, Recommendation, Review, Severity, RULES};
 
 #[derive(Debug)]

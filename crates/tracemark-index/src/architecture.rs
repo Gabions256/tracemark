@@ -1487,6 +1487,43 @@ fn seal_completeness(
     (complete && !skipped, status.to_string())
 }
 
+pub(crate) enum ReadText {
+    Missing,
+    Gap(&'static str),
+    Text(String),
+}
+
+fn to_read(body: Body) -> ReadText {
+    match body {
+        Body::Missing => ReadText::Missing,
+        Body::Gap(note) => ReadText::Gap(note),
+        Body::Text(text) => ReadText::Text(text),
+    }
+}
+
+pub(crate) fn read_baseline_text(root: &Path, commit: &str, path: &str) -> Result<ReadText> {
+    Ok(to_read(baseline_text(root, commit, path)?))
+}
+
+/// The staged blob. The caller has already decided the path is a regular
+/// index file. A missing blob is absence, not a permission error.
+pub(crate) fn read_index_blob_text(root: &Path, path: &str) -> Result<ReadText> {
+    match index_blob(root, path)? {
+        None => Ok(ReadText::Missing),
+        Some(bytes) if bytes.len() as u64 > MAX_BYTES => Ok(ReadText::Gap(
+            "the file is larger than 1 MiB and was not parsed",
+        )),
+        Some(bytes) => match String::from_utf8(bytes) {
+            Ok(text) => Ok(ReadText::Text(text)),
+            Err(_) => Ok(ReadText::Gap("the file is not UTF-8 and was not parsed")),
+        },
+    }
+}
+
+pub(crate) fn read_worktree_text(root: &Path, path: &str) -> Result<ReadText> {
+    Ok(to_read(load_work(root, path)?))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{seal_completeness, unread_body, work_from_metadata_error, Body};
