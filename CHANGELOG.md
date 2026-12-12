@@ -19,7 +19,7 @@
 - The engineering report Markdown lists each finding's evidence class and its supporting call sites, and the impact section lists caller locations with their own evidence class. A cut list says the JSON has the rest.
 - The source digest includes the commit a baseline name resolved to. The same name at a later commit is a different identity, even when the policy bytes are unchanged.
 - The staged digest includes assume-unchanged and skip-worktree tags. Marking a tracked file with either flag changes the identity, because change guard then reports that path as incomplete.
-- The worktree digest includes the mode Git uses for each tracked file. An unstaged executable-bit change that Git reports is a different identity, because change guard treats that path as modified. A mode Git does not track is not a separate identity.
+- The worktree digest includes the mode Git uses for each tracked file. An unstaged executable-bit change that Git reports is a different identity, because change guard treats that path as modified. A mode Git does not track is not a separate identity. An index-only mode change stays in the staged digest. A literal backslash in a Git path is not rewritten when that mode is matched.
 - A file the scanner indexes is part of the source digest even when `.git/info/exclude` or the global git excludes file hides it from `git ls-files --exclude-standard`.
 - The engineering report Markdown lists informational findings, with the same 30-row cut as the other attention lists. The JSON already had them.
 - Opening another folder in the desktop app clears the review on screen, including the save action, before the new project is shown.

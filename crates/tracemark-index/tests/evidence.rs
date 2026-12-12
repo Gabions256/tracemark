@@ -919,13 +919,70 @@ fn a_moved_baseline_name_changes_the_digest() {
 }
 
 #[test]
-fn the_worktree_digest_includes_the_git_file_mode() {
+fn a_staged_file_mode_changes_the_staged_digest_only() {
     let root = project("mode");
+    let path = root.join("src/checkout/cart.ts");
+    let bytes_before = fs::read(&path).unwrap();
+    let readonly_before = fs::metadata(&path).unwrap().permissions().readonly();
+    #[cfg(unix)]
+    let filesystem_mode = {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(&path).unwrap().permissions().mode()
+    };
+    let index_before = git(&root, &["ls-files", "-s", "--", "src/checkout/cart.ts"]);
     let before = report(&root, "HEAD");
     git(
         &root,
         &["update-index", "--chmod=+x", "src/checkout/cart.ts"],
     );
+    let index_after = git(&root, &["ls-files", "-s", "--", "src/checkout/cart.ts"]);
+    let diff_files = git(
+        &root,
+        &["diff-files", "--raw", "--", "src/checkout/cart.ts"],
+    );
+    let cached = git(
+        &root,
+        &[
+            "diff",
+            "--cached",
+            "--summary",
+            "--",
+            "src/checkout/cart.ts",
+        ],
+    );
+    assert_eq!(fs::read(&path).unwrap(), bytes_before);
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().readonly(),
+        readonly_before,
+        "the filesystem readonly bit changed"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode(),
+            filesystem_mode,
+            "the filesystem mode changed, so this is not an index-only mode change"
+        );
+    }
+    assert!(
+        index_before.starts_with("100644"),
+        "index before: {index_before}"
+    );
+    assert!(
+        index_after.starts_with("100755"),
+        "index after: {index_after}"
+    );
+    assert!(
+        cached.contains("100644") && cached.contains("100755"),
+        "the staged diff is not a mode change: {cached}"
+    );
+    if let Some(worktree_mode) = diff_files_worktree_mode(&diff_files) {
+        assert_eq!(
+            worktree_mode, "100644",
+            "git reported a new worktree mode, so this is not an index-only case: {diff_files}"
+        );
+    }
     let after = report(&root, "HEAD");
     assert_eq!(before.source.worktree.status, "complete");
     assert_eq!(after.source.worktree.status, "complete");
@@ -933,11 +990,64 @@ fn the_worktree_digest_includes_the_git_file_mode() {
         after.source.worktree.note.contains("mode"),
         "the worktree note does not name the Git mode"
     );
-    assert_ne!(
-        before.source.worktree.digest, after.source.worktree.digest,
-        "the Git file mode changed and the worktree digest stayed the same"
+    assert_staged_mode_is_not_worktree(&before, &after, &index_before, &index_after, &diff_files);
+}
+
+#[test]
+fn a_filemode_false_index_chmod_stays_out_of_the_worktree_digest() {
+    let root = project("mode-ignored");
+    git(&root, &["config", "core.filemode", "false"]);
+    assert_eq!(
+        git(&root, &["config", "--get", "core.filemode"]).trim(),
+        "false"
     );
-    assert_ne!(before.source.combined.digest, after.source.combined.digest);
+    let index_before = git(&root, &["ls-files", "-s", "--", "src/checkout/cart.ts"]);
+    let before = report(&root, "HEAD");
+    git(
+        &root,
+        &["update-index", "--chmod=+x", "src/checkout/cart.ts"],
+    );
+    let index_after = git(&root, &["ls-files", "-s", "--", "src/checkout/cart.ts"]);
+    let diff_files = git(
+        &root,
+        &["diff-files", "--raw", "--", "src/checkout/cart.ts"],
+    );
+    assert!(
+        index_after.starts_with("100755"),
+        "index after: {index_after}"
+    );
+    let after = report(&root, "HEAD");
+    assert_staged_mode_is_not_worktree(&before, &after, &index_before, &index_after, &diff_files);
+}
+
+fn diff_files_worktree_mode(raw: &str) -> Option<&str> {
+    let line = raw.lines().next()?.trim();
+    if line.is_empty() {
+        return None;
+    }
+    let line = line.strip_prefix(':').unwrap_or(line);
+    line.split_whitespace().nth(1)
+}
+
+fn assert_staged_mode_is_not_worktree(
+    before: &EngineeringReport,
+    after: &EngineeringReport,
+    index_before: &str,
+    index_after: &str,
+    diff_files: &str,
+) {
+    assert_ne!(
+        before.source.staged.digest, after.source.staged.digest,
+        "a staged mode change left the staged digest unchanged\nindex before: {index_before}index after: {index_after}"
+    );
+    assert_eq!(
+        before.source.worktree.digest, after.source.worktree.digest,
+        "an index-only mode change moved the worktree digest\nindex before: {index_before}index after: {index_after}diff-files: {diff_files:?}"
+    );
+    assert_ne!(
+        before.source.combined.digest, after.source.combined.digest,
+        "a staged mode change left the combined digest unchanged"
+    );
 }
 
 #[cfg(unix)]

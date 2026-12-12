@@ -834,6 +834,10 @@ fn staged_fingerprint(root: &Path, commit: &str) -> Result<(Fingerprint, Vec<Str
 fn worktree_fingerprint(root: &Path) -> Result<(Fingerprint, Vec<String>)> {
     let (entries, conflicts) = changes::list_index_entries(root)?;
     let (worktree_modes, mode_note) = worktree_mode_overrides(root)?;
+    // `core.filemode=false` means Git does not read the executable bit from
+    // the worktree. Copying the index mode into this digest would make a
+    // staged `chmod` look like a worktree change.
+    let filemode = git_tracks_filemode(root)?;
     let mut records = Vec::new();
     let mut incomplete_note = None;
     if !conflicts.is_empty() {
@@ -858,10 +862,8 @@ fn worktree_fingerprint(root: &Path) -> Result<(Fingerprint, Vec<String>)> {
                 entry.path.text
             ));
         }
-        let mode = worktree_modes
-            .get(&entry.path.text.replace('\\', "/"))
-            .cloned()
-            .unwrap_or_else(|| entry.mode.clone());
+        let reported = worktree_modes.get(&entry.path.text).map(String::as_str);
+        let mode = worktree_identity_mode(&entry.mode, reported, filemode);
         records.push(format!(
             "{}\0{}\0{}\0{}",
             entry.path.text, status, mode, digest
@@ -889,10 +891,15 @@ fn worktree_fingerprint(root: &Path) -> Result<(Fingerprint, Vec<String>)> {
 }
 
 /// Worktree modes that differ from the index. `git diff-files` is what change
-/// guard will treat as a change. The second mode is the worktree side.
-/// An empty map means Git sees the index mode for every tracked file.
+/// guard will treat as a change. The second mode is the worktree side of that
+/// record. The map key is the Git path with no rewrite: a literal `\` is part
+/// of the file name, not a directory separator.
 fn worktree_mode_overrides(root: &Path) -> Result<(HashMap<String, String>, Option<String>)> {
     let out = git(root, &["diff-files", "-z", "--raw", "--"])?;
+    Ok(parse_worktree_mode_overrides(&out))
+}
+
+fn parse_worktree_mode_overrides(out: &[u8]) -> (HashMap<String, String>, Option<String>) {
     let mut modes = HashMap::new();
     let mut note = None;
     let mut parts = out.split(|byte| *byte == 0).filter(|part| !part.is_empty());
@@ -919,9 +926,46 @@ fn worktree_mode_overrides(root: &Path) -> Result<(HashMap<String, String>, Opti
             );
             continue;
         }
-        modes.insert(path.replace('\\', "/"), mode.to_string());
+        modes.insert(path.to_string(), mode.to_string());
     }
-    Ok((modes, note))
+    (modes, note)
+}
+
+/// Mode string that belongs in the worktree digest.
+///
+/// `reported` is the worktree side of `git diff-files` when Git saw a
+/// difference. With `core.filemode=false`, Git copies the index executable
+/// bit into that field instead of reading the working tree, so `100755` is
+/// not a separate worktree identity. The staged digest still has the index mode.
+fn worktree_identity_mode(index_mode: &str, reported: Option<&str>, filemode: bool) -> String {
+    let mode = reported.unwrap_or(index_mode);
+    if !filemode && mode == "100755" {
+        "100644".to_string()
+    } else {
+        mode.to_string()
+    }
+}
+
+fn git_tracks_filemode(root: &Path) -> Result<bool> {
+    // A missing key is Git's default: honour the executable bit. `--default`
+    // makes that a successful read instead of an empty failure.
+    let out = git(
+        root,
+        &[
+            "config",
+            "--default",
+            "true",
+            "--type=bool",
+            "core.filemode",
+        ],
+    )?;
+    match std::str::from_utf8(&out).unwrap_or("").trim() {
+        "true" => Ok(true),
+        "false" => Ok(false),
+        other => Err(crate::Error(format!(
+            "git config core.filemode returned {other:?}, so the worktree mode was not read"
+        ))),
+    }
 }
 
 fn untracked_fingerprint(root: &Path) -> Result<(Fingerprint, Vec<String>, Vec<String>)> {
@@ -1740,6 +1784,44 @@ mod identity_tests {
             .iter()
             .any(|item| item.id == "source-changed-during-generation"));
         assert!(!report.outcome.approval);
+    }
+
+    #[test]
+    fn a_literal_backslash_stays_the_git_path_in_a_worktree_mode() {
+        let raw = b":100644 100755 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb M\0foo\\bar.ts\0:100644 100644 cccccccccccccccccccccccccccccccccccccccc cccccccccccccccccccccccccccccccccccccccc M\0foo/bar.ts\0";
+        let (modes, note) = parse_worktree_mode_overrides(raw);
+        assert!(note.is_none(), "{note:?}");
+        assert_eq!(
+            modes.get("foo\\bar.ts").map(String::as_str),
+            Some("100755"),
+            "the literal backslash path was rewritten: {modes:?}"
+        );
+        assert_eq!(modes.get("foo/bar.ts").map(String::as_str), Some("100644"));
+        let reported = modes.get("foo\\bar.ts").map(String::as_str);
+        assert_eq!(worktree_identity_mode("100644", reported, true), "100755");
+        assert_eq!(
+            worktree_identity_mode("100644", modes.get("foo/bar.ts").map(String::as_str), true),
+            "100644"
+        );
+    }
+
+    #[test]
+    fn an_unobserved_executable_bit_is_not_a_worktree_mode() {
+        assert_eq!(worktree_identity_mode("100755", None, false), "100644");
+        assert_eq!(
+            worktree_identity_mode("100644", Some("100755"), false),
+            "100644"
+        );
+        assert_eq!(
+            worktree_identity_mode("100644", Some("100755"), true),
+            "100755"
+        );
+        assert_eq!(
+            worktree_identity_mode("100755", Some("100644"), true),
+            "100644"
+        );
+        assert_eq!(worktree_identity_mode("120000", None, false), "120000");
+        assert_eq!(worktree_identity_mode("100644", None, false), "100644");
     }
 
     #[test]
