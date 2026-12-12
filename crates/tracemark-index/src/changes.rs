@@ -507,6 +507,8 @@ pub(crate) fn list_tree(root: &Path, commit: &str) -> Result<Vec<TreeEntry>> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct IndexEntry {
     pub path: GitPath,
+    /// The index mode, such as `100644` or `100755`. Not the worktree mode.
+    pub mode: String,
     pub symlink: bool,
 }
 
@@ -531,6 +533,7 @@ pub(crate) fn list_index_entries(root: &Path) -> Result<(Vec<IndexEntry>, Vec<Gi
         }
         entries.push(IndexEntry {
             path: decode_git_path(&part[tab + 1..]),
+            mode: mode.to_string(),
             symlink: mode == "120000",
         });
     }

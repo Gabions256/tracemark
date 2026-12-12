@@ -26,7 +26,7 @@ path is the indexed owner of a project symbol. Self::f() is linked only from a m
 changed files before answering, except tracemark_tests, which reads git and the files and does not \
 run a scan. A second text block starting with \"Incomplete:\" means some paths \
 could not be read. tracemark_tests recommends existing JavaScript and TypeScript tests. It does not \
-run them. tests_executed is 0. A recommendation is not coverage. A row with availability deleted or unavailable cannot be run. resolution historical is not a current import. tracemark_guard decides allowed, protected, excluded, exception and architecture rules from the \
+run them. tests_executed is 0. A recommendation is not coverage. A row with availability deleted or unavailable cannot be run. resolution historical is not a current import. tracemark_evidence composes the review, the guards and the test rows into one report. Its digest names bytes that were read. It does not authenticate a person, and approval is never true. tracemark_guard decides allowed, protected, excluded, exception and architecture rules from the \
 policy committed at the baseline, never from an uncommitted policy edit. Architecture checks relative JavaScript and TypeScript imports only. An unresolved import is not a pass. Omitting the baseline discovers \
 it from the repository. That is not independent owner approval, and enforce is not applied. A path inside the allowed \
 scope is not proof the change is correct. Nothing is run, built or tested, and no code leaves this machine.";
@@ -141,6 +141,12 @@ fn tools() -> Value {
             "annotations": read_only,
         },
         {
+            "name": "tracemark_evidence",
+            "description": "One engineering evidence report for a change. It reuses the review, change guard, architecture guard and test recommendations. It does not run tests. tests_executed is 0. schema_version is the report contract, not the index schema. outcome.approval is false. outcome.code is request_changes, review_carefully, approve_after_checks or no_rule_flagged. A source digest does not authenticate an owner. An unconfigured guard is not a pass. HEAD does not describe uncommitted bytes.",
+            "inputSchema": { "type": "object", "properties": { "base": base, "depth": depth } },
+            "annotations": read_only,
+        },
+        {
             "name": "tracemark_review",
             "description": "Review the change since a git commit with fixed rules: findings with evidence and a recommendation. Also applies the change-guard policy at that commit. Use before declaring a change done. Structure only: it does not run or test code. An in-scope path is not proof the change is correct.",
             "inputSchema": { "type": "object", "properties": { "base": base, "depth": depth } },
@@ -226,6 +232,9 @@ fn call(index: &mut Index, params: &Value) -> Result<Value, String> {
         }
         "tracemark_changes" => index.changes(&base, depth).and_then(to_value),
         "tracemark_review" => index.review(&base, depth.max(2)).and_then(to_value),
+        "tracemark_evidence" => index
+            .engineering_report(&base, depth.max(2))
+            .and_then(to_value),
         "tracemark_tests" => index.tests(&base).and_then(to_value),
         "tracemark_guard" => index.guard(text("base").as_deref()).and_then(to_value),
         other => return Err(format!("unknown tool `{other}`")),

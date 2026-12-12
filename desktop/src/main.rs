@@ -9,7 +9,10 @@ use std::sync::Mutex;
 
 use serde::Serialize;
 use tauri::State;
-use tracemark_index::{Direction, Edge, Index, Review, ScanSummary, SymbolRow};
+use tracemark_index::{
+    render_engineering_markdown, Direction, Edge, EngineeringReport, Index, Review, ScanSummary,
+    SymbolRow,
+};
 
 /// The open project, if any. One project per window.
 struct Project(Mutex<Option<Index>>);
@@ -101,12 +104,54 @@ async fn symbol_detail(id: String, state: State<'_, Project>) -> Reply<Detail> {
 /// Rule-based review of the working tree against `base`.
 #[tauri::command]
 async fn review(base: String, state: State<'_, Project>) -> Reply<Review> {
-    let base = if base.trim().is_empty() {
+    let base = clean_base(&base);
+    with_index(&state, |index| index.review(base, 2))
+}
+
+#[derive(Serialize)]
+struct EvidenceView {
+    report: EngineeringReport,
+    markdown: String,
+    json: String,
+}
+
+/// The engineering report for the same baseline the review screen uses.
+#[tauri::command]
+async fn evidence(base: String, state: State<'_, Project>) -> Reply<EvidenceView> {
+    let base = clean_base(&base);
+    with_index(&state, |index| {
+        let report = index.engineering_report(base, 2)?;
+        let markdown = render_engineering_markdown(&report);
+        let json = report.to_json()?;
+        Ok(EvidenceView {
+            report,
+            markdown,
+            json,
+        })
+    })
+}
+
+/// Save the report the window is showing. Writes only under `.tracemark/`.
+#[tauri::command]
+async fn save_evidence(markdown: String, json: String, state: State<'_, Project>) -> Reply<String> {
+    let path = with_index(&state, |index| {
+        index.save_engineering_files(&markdown, &json)
+    })?;
+    Ok(format!(
+        "Saved the report in {}.",
+        path.parent()
+            .map(|dir| dir.display().to_string())
+            .unwrap_or_else(|| ".tracemark".into())
+    ))
+}
+
+fn clean_base(base: &str) -> &str {
+    let base = base.trim();
+    if base.is_empty() {
         "HEAD"
     } else {
-        base.trim()
-    };
-    with_index(&state, |index| index.review(base, 2))
+        base
+    }
 }
 
 fn main() {
@@ -117,7 +162,9 @@ fn main() {
             open_project,
             symbols,
             symbol_detail,
-            review
+            review,
+            evidence,
+            save_evidence
         ])
         .run(tauri::generate_context!())
         .expect("Tracemark could not start its window");

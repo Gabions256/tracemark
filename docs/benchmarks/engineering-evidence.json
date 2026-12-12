@@ -1,0 +1,878 @@
+{
+  "schema_version": 1,
+  "tracemark_version": "0.5.0",
+  "baseline": {
+    "requested": "d005bbb97f826e9acf7efaed23b68620a473025c",
+    "commit": "d005bbb97f826e9acf7efaed23b68620a473025c",
+    "source": "argument",
+    "trust": "pinned",
+    "head": "d005bbb97f826e9acf7efaed23b68620a473025c",
+    "head_tree": "364143782583e99e10539f4ce6839228e5ef3fc9",
+    "head_describes_worktree": false
+  },
+  "source": {
+    "committed": {
+      "algorithm": "fnv1a-64",
+      "digest": "3bb160db37a908c1",
+      "status": "complete",
+      "note": "The commit id and its tree id. This is not the working tree."
+    },
+    "staged": {
+      "algorithm": "fnv1a-64",
+      "digest": "505f4148ccc01bbc",
+      "status": "complete",
+      "note": "FNV-1a of `git ls-files -s` and the assume-unchanged and skip-worktree tags from `git ls-files -v`. The blob ids are the staged content. This does not read the working tree."
+    },
+    "worktree": {
+      "algorithm": "fnv1a-64",
+      "digest": "7157b39d6543c2d0",
+      "status": "complete",
+      "note": "FNV-1a of each tracked file that was read, including the mode Git uses for that worktree file. Symbolic links were not followed. A mode Git does not track is not a separate identity."
+    },
+    "untracked": {
+      "algorithm": "fnv1a-64",
+      "digest": "cbf29ce484222325",
+      "status": "complete",
+      "note": "FNV-1a of untracked files included in the analysis. A file the scanner indexes is included even when .git/info/exclude or the global git excludes file hides it from git. Index cache files are omitted."
+    },
+    "policy_baseline": {
+      "algorithm": "fnv1a-64",
+      "digest": "0e5fe36c050d9805",
+      "status": "complete",
+      "note": "FNV-1a of the baseline policy bytes that were read."
+    },
+    "policy_worktree": {
+      "algorithm": "fnv1a-64",
+      "digest": "a4f5e7eff6fa25b3",
+      "status": "complete",
+      "note": "FNV-1a of the working-tree policy bytes that were read."
+    },
+    "configuration": {
+      "algorithm": "fnv1a-64",
+      "digest": "4b496966a12f3cb9",
+      "status": "complete",
+      "note": "The report schema, the requested baseline, the resolved baseline commit and the caller depth. Not a source file."
+    },
+    "combined": {
+      "algorithm": "fnv1a-64",
+      "digest": "4730068c5480d17e",
+      "status": "complete",
+      "note": "FNV-1a of the component digests, in a fixed order."
+    },
+    "combined_before": "4730068c5480d17e",
+    "changed_during_generation": false,
+    "authenticates_owner": false,
+    "atomic_snapshot": false
+  },
+  "tree": {
+    "staged_against_baseline": [
+      "deleted tests/payment.test.ts",
+      "modified src/checkout/CheckoutService.ts"
+    ],
+    "worktree_against_index": [
+      "M .tracemark/policy.toml",
+      "M src/auth/login.ts",
+      "M src/checkout/CheckoutService.ts"
+    ],
+    "untracked_included": [],
+    "untracked_omitted": [],
+    "dirty": true
+  },
+  "policy": {
+    "path": ".tracemark/policy.toml",
+    "applied": "baseline",
+    "baseline_digest": "0e5fe36c050d9805",
+    "worktree_digest": "a4f5e7eff6fa25b3",
+    "worktree_differs": true,
+    "version": 1,
+    "mode": "warn",
+    "trusted": true
+  },
+  "index": {
+    "schema": 5,
+    "was_stale": true,
+    "rescanned": true,
+    "current": true,
+    "freshness": {
+      "stale": false,
+      "added": [],
+      "changed": [],
+      "removed": [],
+      "unreadable": [],
+      "indexed_files": 4,
+      "scanned": true
+    }
+  },
+  "configuration": {
+    "base": "d005bbb97f826e9acf7efaed23b68620a473025c",
+    "depth": 2,
+    "report_schema": 1,
+    "index_schema": 5,
+    "tests_executed": 0,
+    "runtime_coverage": "not measured"
+  },
+  "outcome": {
+    "code": "review_carefully",
+    "label": "Review carefully before approving",
+    "reason": "3 high finding(s), no blockers.",
+    "approval": false,
+    "means": "At least one high finding and no blocker. This is not approval.",
+    "no_violation_in_checked_scope": false,
+    "enforcement_applied": false
+  },
+  "attention": {
+    "blocking": [],
+    "review_required": [
+      {
+        "id": "architecture-introduced",
+        "path": "src/checkout/CheckoutService.ts",
+        "line": 1,
+        "summary": "Introduced violation of `checkout-db` (Checkout must not import the database). src/checkout/CheckoutService.ts:1:1 imports `../db/DatabaseRepository` (value) which resolves to `src/db/DatabaseRepository.ts`, matching `src/db/**`. Evidence: static analysis. This is not proof the software is correct or secure."
+      },
+      {
+        "id": "policy-changed",
+        "path": ".tracemark/policy.toml",
+        "line": 0,
+        "summary": "The policy file was modified relative to the trusted baseline. The working-tree copy cannot authorise this change. The working-tree copy was not applied."
+      },
+      {
+        "id": "protected-path",
+        "path": "src/auth/login.ts",
+        "line": 0,
+        "summary": "This path matches protected pattern `src/auth/**`. Allowed paths and exclusions do not override a protected path."
+      }
+    ],
+    "informational": [
+      {
+        "id": "architecture-incomplete",
+        "path": "src/checkout/CheckoutService.ts",
+        "line": 4,
+        "summary": "Incomplete check at src/checkout/CheckoutService.ts:4:57. the dynamic import is not a string literal, so it has no resolved path. Missing imports were not treated as compliant."
+      },
+      {
+        "id": "architecture-unresolved",
+        "path": "src/checkout/CheckoutService.ts",
+        "line": 2,
+        "summary": "Unresolved import `@app/audit` (value) at src/checkout/CheckoutService.ts:2:1. Package names and aliases are not resolved. It was not treated as a verified architectural relationship and it is not a pass."
+      },
+      {
+        "id": "no-test-calls",
+        "path": "src/auth/login.ts",
+        "line": 1,
+        "summary": "body changed; no test calls it by name."
+      }
+    ],
+    "incomplete": [
+      {
+        "id": "architecture",
+        "path": "",
+        "line": 0,
+        "summary": "Architecture guard did not finish every file it selected. That is not a pass."
+      },
+      {
+        "id": "test-gaps",
+        "path": "",
+        "line": 0,
+        "summary": "At least one recommended test file is deleted or unreadable. It is not a test that can be run."
+      },
+      {
+        "id": "tests",
+        "path": "",
+        "line": 0,
+        "summary": "Test recommendations are incomplete or were cut short. A missing recommendation is not proof that no test is needed."
+      }
+    ],
+    "unconfigured": []
+  },
+  "review": {
+    "recommendation": "ReviewCarefully",
+    "reason": "3 high finding(s), no blockers.",
+    "findings": [
+      {
+        "rule": "policy-changed",
+        "severity": "High",
+        "path": ".tracemark/policy.toml",
+        "line": 0,
+        "symbol": null,
+        "message": "The policy file was modified relative to the trusted baseline. The working-tree copy cannot authorise this change. The working-tree copy was not applied.",
+        "evidence": "StaticAnalysis",
+        "sites": []
+      },
+      {
+        "rule": "protected-path",
+        "severity": "High",
+        "path": "src/auth/login.ts",
+        "line": 0,
+        "symbol": null,
+        "message": "This path matches protected pattern `src/auth/**`. Allowed paths and exclusions do not override a protected path.",
+        "evidence": "StaticAnalysis",
+        "sites": []
+      },
+      {
+        "rule": "architecture-introduced",
+        "severity": "High",
+        "path": "src/checkout/CheckoutService.ts",
+        "line": 1,
+        "symbol": "checkout-db",
+        "message": "Introduced violation of `checkout-db` (Checkout must not import the database). src/checkout/CheckoutService.ts:1:1 imports `../db/DatabaseRepository` (value) which resolves to `src/db/DatabaseRepository.ts`, matching `src/db/**`. Evidence: static analysis. This is not proof the software is correct or secure.",
+        "evidence": "StaticAnalysis",
+        "sites": []
+      },
+      {
+        "rule": "no-test-calls",
+        "severity": "Info",
+        "path": "src/auth/login.ts",
+        "line": 1,
+        "symbol": "login",
+        "message": "body changed; no test calls it by name.",
+        "evidence": "Syntax",
+        "sites": []
+      },
+      {
+        "rule": "architecture-unresolved",
+        "severity": "Info",
+        "path": "src/checkout/CheckoutService.ts",
+        "line": 2,
+        "symbol": null,
+        "message": "Unresolved import `@app/audit` (value) at src/checkout/CheckoutService.ts:2:1. Package names and aliases are not resolved. It was not treated as a verified architectural relationship and it is not a pass.",
+        "evidence": "Syntax",
+        "sites": []
+      },
+      {
+        "rule": "architecture-incomplete",
+        "severity": "Info",
+        "path": "src/checkout/CheckoutService.ts",
+        "line": 4,
+        "symbol": null,
+        "message": "Incomplete check at src/checkout/CheckoutService.ts:4:57. the dynamic import is not a string literal, so it has no resolved path. Missing imports were not treated as compliant.",
+        "evidence": "Syntax",
+        "sites": []
+      }
+    ],
+    "rules": [
+      {
+        "id": "removed-still-called",
+        "severity": "Blocker",
+        "checks": "A removed function, method or class whose name is still called, and the call no longer links to any symbol."
+      },
+      {
+        "id": "syntax-errors-added",
+        "severity": "High",
+        "checks": "A changed file has more parser errors than in the base commit."
+      },
+      {
+        "id": "signature-callers-untouched",
+        "severity": "High",
+        "checks": "A signature changed, and callers linked to it are in files this change did not touch."
+      },
+      {
+        "id": "wide-impact",
+        "severity": "Medium",
+        "checks": "A changed function or method has at least 10 linked callers within the depth followed."
+      },
+      {
+        "id": "no-test-calls",
+        "severity": "Info",
+        "checks": "A new or changed function or method outside test code is not called by name from any test file or test function."
+      },
+      {
+        "id": "not-analysed",
+        "severity": "Info",
+        "checks": "A changed file that no language adapter reads, or that could not be parsed."
+      },
+      {
+        "id": "protected-path",
+        "severity": "High",
+        "checks": "A changed path matches a protected pattern in the trusted baseline policy. An allowed path or an exclusion does not override it."
+      },
+      {
+        "id": "outside-scope",
+        "severity": "Medium",
+        "checks": "A changed path is not allowed, protected or excluded by the trusted policy."
+      },
+      {
+        "id": "policy-changed",
+        "severity": "High",
+        "checks": "The policy file was added, modified or deleted relative to the baseline. The working-tree copy is not the policy that was applied."
+      },
+      {
+        "id": "unsafe-path",
+        "severity": "High",
+        "checks": "A changed path is absolute, escapes the project with `..`, or is otherwise not a relative project path. It is not treated as allowed."
+      },
+      {
+        "id": "protected-exception",
+        "severity": "Info",
+        "checks": "A protected path also matches an exception in the trusted policy. The exception is visible. It is not proof the change is correct."
+      },
+      {
+        "id": "architecture-introduced",
+        "severity": "High",
+        "checks": "A relative JavaScript or TypeScript import newly matches an architecture rule in the trusted policy. The finding's severity is the rule's severity. This is not proof the software is incorrect beyond that rule."
+      },
+      {
+        "id": "architecture-existing",
+        "severity": "Info",
+        "checks": "The same architecture violation was already present at the baseline. It is listed and is not attributed to this edit. The architecture report keeps the rule's severity."
+      },
+      {
+        "id": "architecture-removed",
+        "severity": "Info",
+        "checks": "A baseline architecture violation is not in the working tree as the same edge. This is not proof the software is correct."
+      },
+      {
+        "id": "architecture-unresolved",
+        "severity": "Info",
+        "checks": "An import in a changed file was not resolved. It is not a verified relationship and it is not a pass."
+      },
+      {
+        "id": "architecture-not-checked",
+        "severity": "Info",
+        "checks": "A changed Rust or Python file matches an architecture rule's source pattern. Those imports are not resolved, so the rule was not checked."
+      },
+      {
+        "id": "architecture-incomplete",
+        "severity": "Info",
+        "checks": "A changed file matching an architecture rule could not be fully read. Missing imports were not treated as compliant."
+      }
+    ],
+    "changes": {
+      "base": "d005bbb97f826e9acf7efaed23b68620a473025c",
+      "base_commit": "d005bbb97f826e9acf7efaed23b68620a473025c",
+      "files": [
+        {
+          "path": "src/auth/login.ts",
+          "old_path": null,
+          "status": "modified",
+          "analysed": true,
+          "note": null,
+          "syntax_errors": 0,
+          "syntax_errors_before": 0,
+          "symbols": [
+            {
+              "qualified_name": "login",
+              "kind": "Function",
+              "change": "BodyChanged",
+              "line": 1,
+              "evidence": "Syntax",
+              "may_affect": [],
+              "truncated": false
+            }
+          ]
+        },
+        {
+          "path": "src/checkout/CheckoutService.ts",
+          "old_path": null,
+          "status": "modified",
+          "analysed": true,
+          "note": null,
+          "syntax_errors": 0,
+          "syntax_errors_before": 0,
+          "symbols": [
+            {
+              "qualified_name": "placeOrder",
+              "kind": "Function",
+              "change": "BodyChanged",
+              "line": 3,
+              "evidence": "Syntax",
+              "may_affect": [
+                {
+                  "from_id": null,
+                  "from": "<file scope>",
+                  "to_id": "d30322e410a648ea",
+                  "to": "placeOrder",
+                  "status": "Inferred",
+                  "evidence": "Inferred",
+                  "note": "only symbol with this name in the project",
+                  "path": "src/checkout/CheckoutService.test.ts",
+                  "line": 2,
+                  "column": 24,
+                  "depth": 1
+                }
+              ],
+              "truncated": false
+            }
+          ]
+        },
+        {
+          "path": "tests/payment.test.ts",
+          "old_path": null,
+          "status": "deleted",
+          "analysed": true,
+          "note": null,
+          "syntax_errors": 0,
+          "syntax_errors_before": 0,
+          "symbols": []
+        }
+      ],
+      "limitations": [
+        "Changes are found by comparing source text. Whether a change works or is tested is not known.",
+        "`may_affect` lists name-matched calls (`Inferred`). `x.f()` callers other than this/self are not found.",
+        "A symbol renamed inside a file shows as one removed and one added.",
+        "A body change in a method also shows as a body change of its class.",
+        "Rust calls inside macros are not seen. Rust and Python imports are not resolved.",
+        "Rust `Self::f()` counts only when the caller is a method. A module function's `Self` is not a caller of a type with the module's name.",
+        "assume-unchanged and skip-worktree paths are not listed here. A normal diff hides them, so this list is not a complete check of the worktree."
+      ]
+    },
+    "guard": {
+      "base": "d005bbb97f826e9acf7efaed23b68620a473025c",
+      "base_commit": "d005bbb97f826e9acf7efaed23b68620a473025c",
+      "baseline_source": "argument",
+      "baseline_trust": "pinned",
+      "enforcement_applied": false,
+      "recorded_baseline": null,
+      "policy_path": ".tracemark/policy.toml",
+      "trusted_policy": true,
+      "version": 1,
+      "mode": "warn",
+      "files": [
+        {
+          "path": ".tracemark/policy.toml",
+          "old_path": null,
+          "status": "modified",
+          "staged": false,
+          "classification": "policy",
+          "old_classification": null,
+          "note": "The policy file is always reported. A working-tree edit is not the trusted policy."
+        },
+        {
+          "path": "src/auth/login.ts",
+          "old_path": null,
+          "status": "modified",
+          "staged": false,
+          "classification": "protected",
+          "old_classification": null,
+          "note": "Matches protected pattern `src/auth/**`. Allowed paths and exclusions do not override it."
+        },
+        {
+          "path": "src/checkout/CheckoutService.ts",
+          "old_path": null,
+          "status": "modified",
+          "staged": true,
+          "classification": "in-scope",
+          "old_classification": null,
+          "note": "Matches allowed pattern `src/checkout/**`. This is not proof the change is correct."
+        },
+        {
+          "path": "tests/payment.test.ts",
+          "old_path": null,
+          "status": "deleted",
+          "staged": true,
+          "classification": "in-scope",
+          "old_classification": null,
+          "note": "Matches allowed pattern `tests/**`. This is not proof the change is correct."
+        }
+      ],
+      "findings": [
+        {
+          "rule": "policy-changed",
+          "severity": "High",
+          "path": ".tracemark/policy.toml",
+          "old_path": null,
+          "message": "The policy file was modified relative to the trusted baseline. The working-tree copy cannot authorise this change. The working-tree copy was not applied.",
+          "evidence": "StaticAnalysis",
+          "pattern": null
+        },
+        {
+          "rule": "protected-path",
+          "severity": "High",
+          "path": "src/auth/login.ts",
+          "old_path": null,
+          "message": "This path matches protected pattern `src/auth/**`. Allowed paths and exclusions do not override a protected path.",
+          "evidence": "StaticAnalysis",
+          "pattern": "src/auth/**"
+        }
+      ],
+      "violations": 2,
+      "in_scope": 2,
+      "excluded": 0,
+      "blocked": false,
+      "architecture": {
+        "configured": true,
+        "status": "violated",
+        "complete": false,
+        "rules": [
+          {
+            "id": "checkout-db",
+            "description": "Checkout must not import the database",
+            "severity": "high",
+            "from": "src/checkout/**",
+            "to": "src/db/**",
+            "except_from": null,
+            "except_to": null
+          }
+        ],
+        "relationships": [
+          {
+            "rule_id": "checkout-db",
+            "status": "violated",
+            "comparison": "introduced",
+            "path": "src/checkout/CheckoutService.ts",
+            "line": 1,
+            "column": 1,
+            "end_line": 1,
+            "end_column": 54,
+            "specifier": "../db/DatabaseRepository",
+            "kind": "value",
+            "resolved": "src/db/DatabaseRepository.ts",
+            "restriction": "src/db/**",
+            "evidence": "StaticAnalysis",
+            "severity": "high",
+            "message": "Introduced violation of `checkout-db` (Checkout must not import the database). src/checkout/CheckoutService.ts:1:1 imports `../db/DatabaseRepository` (value) which resolves to `src/db/DatabaseRepository.ts`, matching `src/db/**`. Evidence: static analysis. This is not proof the software is correct or secure.",
+            "in_change": true,
+            "source": "both"
+          },
+          {
+            "rule_id": "",
+            "status": "unresolved",
+            "comparison": "unchanged",
+            "path": "src/checkout/CheckoutService.ts",
+            "line": 2,
+            "column": 1,
+            "end_line": 2,
+            "end_column": 36,
+            "specifier": "@app/audit",
+            "kind": "value",
+            "resolved": null,
+            "restriction": "",
+            "evidence": "Syntax",
+            "severity": "info",
+            "message": "Unresolved import `@app/audit` (value) at src/checkout/CheckoutService.ts:2:1. Package names and aliases are not resolved. It was not treated as a verified architectural relationship and it is not a pass.",
+            "in_change": true,
+            "source": "both"
+          },
+          {
+            "rule_id": "",
+            "status": "incomplete",
+            "comparison": "unchanged",
+            "path": "src/checkout/CheckoutService.ts",
+            "line": 4,
+            "column": 57,
+            "end_line": 4,
+            "end_column": 69,
+            "specifier": "",
+            "kind": "dynamic-unknown",
+            "resolved": null,
+            "restriction": "",
+            "evidence": "Syntax",
+            "severity": "info",
+            "message": "Incomplete check at src/checkout/CheckoutService.ts:4:57. the dynamic import is not a string literal, so it has no resolved path. Missing imports were not treated as compliant.",
+            "in_change": true,
+            "source": "both"
+          }
+        ],
+        "introduced": 1,
+        "existing": 0,
+        "removed": 0,
+        "unresolved": 1,
+        "unresolved_omitted": 0,
+        "not_checked": 0,
+        "incomplete": 1,
+        "compliant": 0,
+        "files_checked": 2,
+        "truncated": false,
+        "limitations": [
+          "Architecture rules come from the trusted baseline policy. A working-tree edit cannot remove a restriction or add an exception.",
+          "Only relative JavaScript and TypeScript imports are resolved, using the same file-path candidates as the index. This is not the TypeScript compiler, tsconfig paths or package exports.",
+          "An unresolved specifier is not a verified architectural relationship and is not a pass. Package names and aliases stay unresolved.",
+          "CommonJS require() is not evaluated. A backslash or absolute specifier is an unsupported path, not a resolved miss. Either one is not a pass.",
+          "The index and the working tree are read separately. A staged violation is reported even when the working tree is clean, and a working-tree violation is reported even when the index is clean.",
+          "A removal is confirmed only when the index and the working tree were both read, or confirmed absent, and the edge is gone from both. Permission denied and any other I/O error are not confirmed absence. A copy that could not be read makes the removal uncertain. That is not a pass. A path that is not valid UTF-8 was skipped, so the check is not complete.",
+          "A symbolic link is not followed, including when an ancestor directory is a link. The check does not read the target.",
+          "Rust and Python imports are not resolved. A file in those languages is not checked when a rule's source pattern matches it, and it is not counted as compliant.",
+          "Type-only imports and re-exports are still dependencies. `import(expr)` without a string literal is incomplete.",
+          "The comparison key is the importer path (the pre-rename path, when the file was renamed), the specifier and the import kind. The same specifier on a new line is the same edge. A resolved path that newly matches a rule is a newly introduced violation.",
+          "A pre-existing violation is listed and is not attributed to an unrelated edit. Only a newly introduced violation can block, and only when enforcement is applied. A confirmed removal means both copies lack the baseline edge. It is not proof the software is correct.",
+          "Files outside every rule's source pattern are not listed. A path match is case-sensitive and uses `/`. `src/ui/**` does not match `src/ui-kit`.",
+          "No violation is not proof every import was checked. A passing rule is not proof the software is correct or secure."
+        ]
+      },
+      "limitations": [
+        "Rules come from the policy file at the baseline commit. A working-tree edit of that file cannot authorise a change.",
+        "A protected path is not overridden by an allowed path or an exclusion. Only an exception in the trusted policy can. The policy file itself cannot be excepted.",
+        "An in-scope change is not proof the change is correct. This check does not run, build or test the code. It is not a filesystem sandbox or a complete activity monitor.",
+        "Patterns are case-sensitive and use `/`. `**` matches any number of segments, including none. On Windows, `\\` in a path is a separator. Elsewhere a backslash is part of the file name and is not a directory. A path that is not valid UTF-8, or that contains a control character, is not matched to an allowed pattern.",
+        "Untracked files at the exact paths `.tracemark/index.db`, `.tracemark/index.db-journal`, `.tracemark/index.db-wal`, `.tracemark/index.db-shm`, `.tracemark/index.db.recovering` and `.tracemark/.gitignore` are omitted, unless a protected pattern matches them. A tracked change to those paths is reported. A file that only shares one of those names is not omitted. Gitignored untracked files other than the policy file are not listed.",
+        "A policy file in Git does not prove a person approved it, and a commit id does not prove who created it. A baseline discovered from the repository, including one named by the committed policy, is not independent owner approval. When that discovered policy says enforce, the findings are listed and enforcement is not applied. Pass --base with the commit the owner authorised. A name such as HEAD is the caller's comparison, not a pin. Commits already inside the resolved commit are not part of this comparison.",
+        "Git can hide a tracked file from the normal diff with assume-unchanged or skip-worktree. Those paths are an incomplete check, not a pass. This check does not replace git.",
+        "Architecture guard: status violated, 1 introduced, 0 existing, 0 removed, 1 unresolved, 0 not checked, 1 incomplete. A passing rule is not proof the software is correct or secure. No violation does not mean every import was checked.",
+        "The caller supplied commit `d005bbb97f826e9acf7efaed23b68620a473025c`. A commit id does not prove who created the policy."
+      ]
+    },
+    "tests": {
+      "base": "d005bbb97f826e9acf7efaed23b68620a473025c",
+      "base_commit": "d005bbb97f826e9acf7efaed23b68620a473025c",
+      "tests_discovered": 2,
+      "cases_discovered": 2,
+      "tests_recommended": 1,
+      "tests_gaps": 1,
+      "tests_executed": 0,
+      "test_results": "not available",
+      "runtime_coverage": "not measured",
+      "outcome": "recommendations",
+      "outcome_note": "These are existing tests the evidence connects to the change. They were not executed. A row marked deleted or unavailable is a verification gap and cannot be run. A recommendation is not coverage, a pass, or proof the change is correct.",
+      "complete": false,
+      "truncated": false,
+      "depth": 3,
+      "files_considered": 5,
+      "recommendations_omitted": 0,
+      "recommendations": [
+        {
+          "path": "src/checkout/CheckoutService.test.ts",
+          "availability": "present",
+          "test_name": null,
+          "class": "linked",
+          "reasons": [
+            {
+              "class": "linked",
+              "evidence": "StaticAnalysis",
+              "relationship": "direct-import",
+              "resolution": "current",
+              "message": "The test file imports `src/checkout/CheckoutService.ts` (value, both). The path candidates for `./CheckoutService` include this file.",
+              "uncertainty": "This is a file-path convention, not the TypeScript compiler. It is not proof the test runs the change, passes, or asserts the right thing.",
+              "changed_path": "src/checkout/CheckoutService.ts",
+              "changed_symbols": [
+                "placeOrder (text differs)"
+              ],
+              "symbol_note": "The index and the working tree show the same parsed function and method text changes.",
+              "chain": [
+                "src/checkout/CheckoutService.test.ts",
+                "src/checkout/CheckoutService.ts"
+              ],
+              "path": "src/checkout/CheckoutService.test.ts",
+              "line": 1,
+              "column": 1,
+              "source": "both",
+              "staged": true
+            },
+            {
+              "class": "inferred",
+              "evidence": "Inferred",
+              "relationship": "name-call",
+              "resolution": "not-applicable",
+              "message": "This test file calls `placeOrder`, and `src/checkout/CheckoutService.ts` declares placeOrder. This is a name match, not a verified call.",
+              "uncertainty": "A shared name is not a verified call. The receiver was not checked, and the test was not run.",
+              "changed_path": "src/checkout/CheckoutService.ts",
+              "changed_symbols": [
+                "placeOrder (text differs)"
+              ],
+              "symbol_note": "The index and the working tree show the same parsed function and method text changes.",
+              "chain": [
+                "src/checkout/CheckoutService.test.ts",
+                "src/checkout/CheckoutService.ts"
+              ],
+              "path": "src/checkout/CheckoutService.test.ts",
+              "line": 2,
+              "column": 24,
+              "source": "both",
+              "staged": true
+            },
+            {
+              "class": "heuristic",
+              "evidence": "Inferred",
+              "relationship": "filename",
+              "resolution": "not-applicable",
+              "message": "The file name matches `src/checkout/CheckoutService.ts` by the convention key `checkout/CheckoutService`. This is a filename heuristic, not an import and not a compiler-verified relationship.",
+              "uncertainty": "A matching file name is not an import and not proof this test runs the changed file.",
+              "changed_path": "src/checkout/CheckoutService.ts",
+              "changed_symbols": [
+                "placeOrder (text differs)"
+              ],
+              "symbol_note": "The index and the working tree show the same parsed function and method text changes.",
+              "chain": [
+                "src/checkout/CheckoutService.test.ts",
+                "src/checkout/CheckoutService.ts"
+              ],
+              "path": "src/checkout/CheckoutService.test.ts",
+              "line": 0,
+              "column": 0,
+              "source": "both",
+              "staged": true
+            }
+          ],
+          "cases": [
+            {
+              "name": "places",
+              "line": 2,
+              "column": 1,
+              "source": "both"
+            }
+          ]
+        },
+        {
+          "path": "tests/payment.test.ts",
+          "availability": "deleted",
+          "test_name": null,
+          "class": "linked",
+          "reasons": [
+            {
+              "class": "linked",
+              "evidence": "StaticAnalysis",
+              "relationship": "changed-test",
+              "resolution": "not-applicable",
+              "message": "This test file was deleted. It cannot be run. This is not proof the change is covered.",
+              "uncertainty": "A changed test file is not proof the test passes or covers any other file.",
+              "changed_path": "tests/payment.test.ts",
+              "changed_symbols": [],
+              "symbol_note": "The file is not in the index or the working tree. Symbols listed here were parsed from the baseline.",
+              "chain": [
+                "tests/payment.test.ts"
+              ],
+              "path": "tests/payment.test.ts",
+              "line": 0,
+              "column": 0,
+              "source": "both",
+              "staged": true
+            }
+          ],
+          "cases": [
+            {
+              "name": "pays",
+              "line": 2,
+              "column": 1,
+              "source": "baseline"
+            }
+          ]
+        }
+      ],
+      "rejections": [],
+      "discovered": [
+        {
+          "path": "src/checkout/CheckoutService.test.ts",
+          "cases": [
+            {
+              "name": "places",
+              "line": 2,
+              "column": 1,
+              "source": "both"
+            }
+          ],
+          "suites": []
+        },
+        {
+          "path": "tests/payment.test.ts",
+          "cases": [
+            {
+              "name": "pays",
+              "line": 2,
+              "column": 1,
+              "source": "baseline"
+            }
+          ],
+          "suites": []
+        }
+      ],
+      "unsupported": [
+        {
+          "path": "src/checkout/CheckoutService.ts",
+          "line": 2,
+          "specifier": "@app/audit",
+          "kind": "value",
+          "source": "index",
+          "message": "The specifier is not a relative path. Package names and aliases are not resolved. This is not a recommendation and it is not a pass."
+        },
+        {
+          "path": "src/checkout/CheckoutService.ts",
+          "line": 2,
+          "specifier": "@app/audit",
+          "kind": "value",
+          "source": "working-tree",
+          "message": "The specifier is not a relative path. Package names and aliases are not resolved. This is not a recommendation and it is not a pass."
+        },
+        {
+          "path": "src/checkout/CheckoutService.ts",
+          "line": 4,
+          "specifier": "",
+          "kind": "dynamic-unknown",
+          "source": "index",
+          "message": "import() without a string was not resolved. It is not a recommendation and it is not a pass."
+        },
+        {
+          "path": "src/checkout/CheckoutService.ts",
+          "line": 4,
+          "specifier": "",
+          "kind": "dynamic-unknown",
+          "source": "working-tree",
+          "message": "import() without a string was not resolved. It is not a recommendation and it is not a pass."
+        }
+      ],
+      "limitations": [
+        "This check recommends existing tests. It does not run them. Tests executed: 0. Test results are not available. Runtime coverage was not measured. A recommendation is not proof a test passes, reaches the change, or asserts the right thing.",
+        "Only JavaScript and TypeScript files are considered. `*.test.*`, `*.spec.*`, and the directories `__tests__`, `tests`, `test` and `spec` are filename conventions. Jest, Vitest and Node's test runner were not configured or detected. No package script was run and no config file was evaluated.",
+        "A case title is recorded only when `it` or `test` is called with a plain string literal, and a suite title only for `describe`. The title is the literal text, not a value a runner produced. The recommendation names the file. A title is not proof that case reaches the change. `it.only` and a template with interpolation have no title.",
+        "Relative imports use the same path candidates as the index. This is not the TypeScript compiler, tsconfig paths or package exports. `require()`, a non-relative specifier, a backslash, a leading `/`, and a `:` in a specifier are not resolved. `import()` without a string is not resolved. None of these is a recommendation or a pass.",
+        "Traversal follows at most 3 resolved relative imports from a test file. A cycle is not followed again. A longer chain is not a recommendation.",
+        "The index and the working tree are read separately. A relationship that exists in only one copy is kept. `both` means the same relationship was found in both. Different copies are not collapsed. An import in one copy does not qualify a name match that exists only in the other copy.",
+        "The convention key removes one of `__tests__`, `tests`, `test` or `spec`, removes a trailing `.test` or `.spec`, and removes a leading `src/`. Equal keys are a heuristic. A similar name with a different key is rejected. A heuristic is not a compiler-verified relationship.",
+        "A call matched by name is inferred. It is added only when that same copy, the index or the working tree, also has an import that reaches the changed file. A historical import can qualify a name match in that same copy. An import in the other copy does not. Otherwise the name is rejected. A shared name is not a verified call.",
+        "A specifier that names a deleted path, or the old path of a rename, is relationship `historical-import` and resolution `historical`. It is not a current import. A file that is in the copy is `direct-import` or `indirect-import` with resolution `current`.",
+        "A deleted test file stays in the result with availability `deleted` and is not counted as a test that can be run. An unreadable current copy with no text is `unavailable`. Neither can be executed. `tests_recommended` counts present files only. `tests_gaps` counts the others.",
+        "A symbolic link is not followed, including an ancestor directory. A file over 1 MiB is not parsed. A non-UTF-8 path or file is skipped. Permission denied and other I/O errors are not absence.",
+        "Gitignored files are not listed. assume-unchanged and skip-worktree paths are incomplete, not a pass. Recommendations are computed when asked and are not stored in the index. The index schema stays 5.",
+        "No numerical confidence is reported. `linked`, `inferred` and `heuristic` describe why the test was selected. They are not probabilities and they are not the domain evidence class. Domain evidence is on each reason.",
+        "Ordering is deterministic: present files, then verification gaps, then linked, inferred, heuristic, then the test path.",
+        "This check is not complete. Missing recommendations are not proof that no test is relevant."
+      ]
+    },
+    "limitations": [
+      "Structure only: Tracemark did not run, build or test this code. A recommendation is what these rules found, not proof the change is correct.",
+      "Callers are linked by name. Member calls other than this/self, dynamic calls and Rust calls inside macros are not seen, so impact can be larger than shown.",
+      "A Rust path call counts only when its path is the indexed owner of that symbol. `Vec::new()` is not a call to a project function named `new`. `Self::f()` counts only from a method.",
+      "JSX such as `<Card />` is not read as a call, so a React component used only in JSX shows no callers.",
+      "Review does not itself decide import boundaries. Architecture guard, on the same trusted policy, checks relative JavaScript and TypeScript imports. Package names, aliases, tsconfig paths, Rust and Python imports are not resolved as architectural relationships. An unresolved import is not a pass.",
+      "`no-test-calls` looks for direct calls by name from test files. A function tested indirectly is still listed.",
+      "Test recommendations name existing JavaScript and TypeScript tests. They were not executed. Tests executed: 0. A recommendation is not coverage or proof the change is correct.",
+      "Change guard reads the policy at the baseline commit. A working-tree edit of `.tracemark/policy.toml` is not the policy that was applied.",
+      "A path inside the allowed scope is not proof the change is correct.",
+      "The comparison commit is the one this review was given. It is not proof of who committed the policy, and commits already inside it are not part of the comparison."
+    ]
+  },
+  "verification": {
+    "tests_executed": 0,
+    "test_results": "not available",
+    "runtime_coverage": "not measured",
+    "tests_recommended": 1,
+    "tests_gaps": 1,
+    "change_guard": "configured",
+    "architecture_guard": "configured"
+  },
+  "privacy": {
+    "file_contents_included": false,
+    "environment_included": false,
+    "secret_scan": "not performed",
+    "may_contain": [
+      "file paths",
+      "symbol names",
+      "import specifiers",
+      "test titles",
+      "diagnostic messages",
+      "policy descriptions"
+    ]
+  },
+  "limitations": [
+    "A Rust path call counts only when its path is the indexed owner of that symbol. `Vec::new()` is not a call to a project function named `new`. `Self::f()` counts only from a method.",
+    "A missing finding is not proof of correctness. An unconfigured guard is not a successful guard.",
+    "A path inside the allowed scope is not proof the change is correct.",
+    "Callers are linked by name. Member calls other than this/self, dynamic calls and Rust calls inside macros are not seen, so impact can be larger than shown.",
+    "Change guard reads the policy at the baseline commit. A working-tree edit of `.tracemark/policy.toml` is not the policy that was applied.",
+    "HEAD is the current commit. It does not describe staged content, uncommitted edits or untracked files.",
+    "JSX such as `<Card />` is not read as a call, so a React component used only in JSX shows no callers.",
+    "Review does not itself decide import boundaries. Architecture guard, on the same trusted policy, checks relative JavaScript and TypeScript imports. Package names, aliases, tsconfig paths, Rust and Python imports are not resolved as architectural relationships. An unresolved import is not a pass.",
+    "Structure only: Tracemark did not run, build or test this code. A recommendation is what these rules found, not proof the change is correct.",
+    "Test recommendations name existing JavaScript and TypeScript tests. They were not executed. Tests executed: 0. A recommendation is not coverage or proof the change is correct.",
+    "Tests executed: 0. A recommended test was not run. An executed test would still not, by itself, prove the change is correct. Runtime coverage was not measured.",
+    "The comparison commit is the one this review was given. It is not proof of who committed the policy, and commits already inside it are not part of the comparison.",
+    "The index did not match the tree when this report started. The review rescanned. The result describes that rescan, not the stale index.",
+    "The report does not include file contents or environment variables. Paths, symbol names, import specifiers, test titles, diagnostics and policy text can still contain sensitive strings. Secrets are not scanned.",
+    "The two source reads are not an atomic snapshot. A change that is made and undone between them is not detected.",
+    "This digest is FNV-1a of bytes this process read. It does not authenticate an owner and it is not a signature.",
+    "`no-test-calls` looks for direct calls by name from test files. A function tested indirectly is still listed."
+  ],
+  "next_actions": [
+    "At least one high finding and no blocker. This is not approval.",
+    "A person should review the high and medium findings. They are not an unconditional approval.",
+    "Incomplete evidence is not a pass. Read the gaps before treating the report as finished.",
+    "Tests executed: 0. 1 present test file(s) were recommended and 1 verification gap(s) were listed. Run the present tests separately if a person wants that evidence."
+  ]
+}

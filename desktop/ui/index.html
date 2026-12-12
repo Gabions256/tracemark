@@ -80,7 +80,7 @@
             <input id="base" type="text" value="HEAD" spellcheck="false">
           </div>
           <button id="run-review" class="btn primary" type="submit">Review change</button>
-          <p class="hint">Use <code>HEAD</code> for your last commit, or a branch such as <code>main</code>. Change guard and architecture guard use the policy committed at that commit. A passing rule is not proof the software is correct.</p>
+          <p class="hint">Use <code>HEAD</code> for your last commit, or a branch such as <code>main</code>. The report uses the policy committed at that commit. HEAD does not describe uncommitted bytes. A passing rule is not proof the software is correct. Saving the report writes only inside <code>.tracemark/</code> on this computer.</p>
         </form>
         <div id="review-result" aria-live="polite">
           <div class="empty">

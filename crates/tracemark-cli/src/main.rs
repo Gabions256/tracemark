@@ -7,7 +7,10 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand, ValueEnum};
 
 mod mcp;
-use tracemark_index::{Direction, Edge, GuardReport, Index, Review, Severity, TestReport};
+use tracemark_index::{
+    render_engineering_markdown, save_engineering_report, Direction, Edge, GuardReport, Index,
+    Review, Severity, TestReport,
+};
 
 #[derive(Parser)]
 #[command(
@@ -101,6 +104,25 @@ enum Command {
         #[arg(long, value_enum, default_value = "never")]
         fail_on: FailOn,
     },
+    /// One engineering evidence report: the existing review plus source identity.
+    /// Does not run tests. `--save` writes Markdown and JSON under `.tracemark/`.
+    Evidence {
+        /// Commit to compare the working tree with.
+        #[arg(long, default_value = "HEAD")]
+        base: String,
+        /// Caller hops to follow from each changed symbol.
+        #[arg(long, default_value_t = 2)]
+        depth: u32,
+        /// `markdown` or `json`. `--json` also selects JSON.
+        #[arg(long, value_enum, default_value = "markdown")]
+        format: EvidenceFormat,
+        /// Write `.tracemark/engineering-report.md` and `.json`. Nothing is published.
+        #[arg(long)]
+        save: bool,
+        /// Exit with code 3 when enforcement blocks, or a finding is at or above this severity.
+        #[arg(long, value_enum, default_value = "never")]
+        fail_on: FailOn,
+    },
     /// Serve AI coding agents over MCP (JSON-RPC on stdin and stdout) for
     /// the project given by --project.
     Mcp,
@@ -159,6 +181,12 @@ enum FailOn {
 #[derive(Clone, Copy, ValueEnum)]
 enum Format {
     Html,
+    Json,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum EvidenceFormat {
+    Markdown,
     Json,
 }
 
@@ -394,6 +422,7 @@ fn run(cli: Cli) -> tracemark_index::Result<()> {
         Command::Scan { .. }
             | Command::Changes { .. }
             | Command::Review { .. }
+            | Command::Evidence { .. }
             | Command::Guard { .. }
             | Command::Tests { .. }
             | Command::Mcp
@@ -596,6 +625,39 @@ fn run(cli: Cli) -> tracemark_index::Result<()> {
                 || threshold.is_some_and(|t| review.findings.iter().any(|f| f.severity >= t))
             {
                 // exit() skips destructors, so flush what was printed first.
+                std::io::Write::flush(&mut std::io::stdout())?;
+                std::process::exit(3);
+            }
+        }
+        Command::Evidence {
+            base,
+            depth,
+            format,
+            save,
+            fail_on,
+        } => {
+            let report = index.engineering_report(&base, depth)?;
+            let markdown = render_engineering_markdown(&report);
+            let json = report.to_json()?;
+            if save {
+                let path = save_engineering_report(&root, &markdown, &json)?;
+                eprintln!(
+                    "Saved the report under {}.",
+                    path.parent().unwrap_or(&root).display()
+                );
+            }
+            if cli.json || format == EvidenceFormat::Json {
+                println!("{json}");
+            } else {
+                print!("{markdown}");
+            }
+            let threshold = match fail_on {
+                FailOn::Never => None,
+                FailOn::Blocker => Some(Severity::Blocker),
+                FailOn::High => Some(Severity::High),
+                FailOn::Medium => Some(Severity::Medium),
+            };
+            if report.fails(threshold) {
                 std::io::Write::flush(&mut std::io::stdout())?;
                 std::process::exit(3);
             }

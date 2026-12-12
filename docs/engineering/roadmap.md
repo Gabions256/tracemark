@@ -270,7 +270,7 @@ Merged in pull request #25. The rules are an `architecture` array in the same `.
 
 **B3 — Test intelligence**
 
-On this branch. `tracemark tests` recommends existing JavaScript and TypeScript tests. It does not run them. See ADR 0013. The index schema stays 5.
+Merged in pull request #26. `tracemark tests` recommends existing JavaScript and TypeScript tests. It does not run them. See ADR 0013. The index schema stays 5. The accepted candidate is `099e1c9ba73b59929aed9603f0c97d52b2ba7ecc`. The merge commit on `main` is `c9e52ee3279903990090a37489bbfed2d91c1230`.
 
 1. One engine in `tracemark-index`. The CLI, review text, JSON, Markdown, `tracemark_tests` and the desktop review screen read that result. Test rows do not change the review recommendation or its exit code.
 2. `linked` is a one-hop relative import, including a historical path match, or the test file itself is in the change. `inferred` is a chain of at most 3 imports, or a name-matched call attached only when that same copy already has an import that reaches the file. `heuristic` is an equal convention key and stays domain evidence `Inferred`. `unknown` is the outcome when no present test was recommended. That is not "no tests are necessary". A deleted or unreadable test stays visible and is not counted as runnable. A specifier that names a missing file is `historical-import`, not a current import.
@@ -279,11 +279,11 @@ On this branch. `tracemark tests` recommends existing JavaScript and TypeScript 
 
 **B4 — Versioned engineering evidence report**
 
-Not started. Do not implement it in the test-intelligence pull request.
+On this branch, starting from `c9e52ee3279903990090a37489bbfed2d91c1230`. `tracemark evidence` prints one report. See ADR 0014. The package stays 0.5.0. The index schema stays 5. Report schema is 1.
 
-1. One struct in `tracemark-index`. JSON and Markdown are renderings of that struct, not two sources of truth.
-2. Fields: schema version, engine version, baseline identity, source-state identity, index freshness, changed files and symbols, dependency impact from the links that exist, scope findings, architecture findings, recommended tests, evidence classes, checks that were not run, and the analysis limitations.
-3. A git commit is not enough for a dirty tree. The source-state identity is the baseline commit plus a content hash of the changed files (and of untracked files the scan would see). Say when the tree is dirty. Do not pretend `HEAD` describes uncommitted bytes.
-4. When tests were not executed, the report says that in the body, not only in a footnote.
-5. Keep today's `report`, `review`, MCP and desktop commands working. This document is a new command or a new format flag, not a silent change to their JSON.
-6. Tests: a clean tree, a dirty tree, a stale index that must not be described as current, an unsupported check that is listed as not checked, and hostile text that is escaped in the Markdown.
+1. One struct in `tracemark-index`. JSON and Markdown are renderings of that struct. `tracemark review` JSON does not change.
+2. The report carries schema version, package version, baseline identity and trust, source fingerprints, index freshness, the existing review (files, symbols, impact, guards, tests), attention, verification gaps, privacy notes and limitations.
+3. A git commit is not the working tree. The digest is FNV-1a of the commit and tree, staged blobs, tracked file bytes, included untracked files, both policy copies, and the analysis configuration. `HEAD` does not describe uncommitted bytes. The digest does not authenticate a person. Two reads are not an atomic snapshot.
+4. Tests executed is 0 in the body. A recommended test is not an executed test. An unconfigured guard is not a pass. There is no quality score.
+5. The desktop review screen, `tracemark_evidence`, and the GitHub Action (when the binary has the command) use this report. `--save` writes under `.tracemark/` only.
+6. Regression tests cover schema, ordering, baseline and policy identity, staged and worktree edits, untracked files, a dirty digest, index freshness, unconfigured guards, incomplete evidence, historical and conflicting findings, confirmed and uncertain removals, test gaps, truncation, JSON and Markdown, unsupported files, symlinks, privacy, and the old review JSON.

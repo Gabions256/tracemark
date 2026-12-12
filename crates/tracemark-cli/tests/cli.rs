@@ -209,6 +209,7 @@ fn mcp_server_speaks_json_rpc_and_answers_with_evidence() {
             "tracemark_graph",
             "tracemark_explain",
             "tracemark_changes",
+            "tracemark_evidence",
             "tracemark_review",
             "tracemark_tests",
             "tracemark_guard"
@@ -808,4 +809,78 @@ fn mcp_tests_does_not_execute_tests() {
     assert_eq!(report["tests_executed"], 0);
     assert_eq!(report["recommendations"][0]["path"], "src/billing.test.ts");
     assert!(report["recommendations"][0]["class"] == "linked");
+}
+
+#[test]
+fn evidence_json_is_a_new_contract_and_review_json_stays() {
+    let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cli-evidence");
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+    let git = |args: &[&str]| {
+        let ok = Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@localhost",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok, "git {args:?}");
+    };
+    git(&["init", "-q"]);
+    fs::create_dir_all(root.join("src")).unwrap();
+    fs::write(root.join("src/a.ts"), "export function a() { return 1; }\n").unwrap();
+    git(&["add", "-A"]);
+    git(&["commit", "-q", "-m", "base"]);
+    fs::write(root.join("src/a.ts"), "export function a() { return 2; }\n").unwrap();
+
+    let review = Command::new(env!("CARGO_BIN_EXE_tracemark"))
+        .args(["review", "--json", "--project"])
+        .arg(&root)
+        .output()
+        .unwrap();
+    assert!(
+        review.status.success(),
+        "{}",
+        String::from_utf8_lossy(&review.stderr)
+    );
+    let review_json: serde_json::Value = serde_json::from_slice(&review.stdout).unwrap();
+    assert!(review_json.get("schema_version").is_none());
+    assert!(review_json.get("recommendation").is_some());
+
+    let evidence = Command::new(env!("CARGO_BIN_EXE_tracemark"))
+        .args(["evidence", "--json", "--save", "--project"])
+        .arg(&root)
+        .output()
+        .unwrap();
+    assert!(
+        evidence.status.success(),
+        "{}",
+        String::from_utf8_lossy(&evidence.stderr)
+    );
+    let value: serde_json::Value = serde_json::from_slice(&evidence.stdout).unwrap();
+    assert_eq!(value["schema_version"], 1);
+    assert_eq!(value["outcome"]["approval"], false);
+    assert_eq!(value["verification"]["tests_executed"], 0);
+    assert_eq!(value["source"]["authenticates_owner"], false);
+    assert_eq!(value["source"]["atomic_snapshot"], false);
+    assert_eq!(value["baseline"]["head_describes_worktree"], false);
+    assert!(value.get("quality_score").is_none());
+    assert_eq!(
+        value["review"]["recommendation"],
+        review_json["recommendation"]
+    );
+    let saved = root.join(".tracemark/engineering-report.json");
+    assert!(saved.is_file());
+    assert!(root.join(".tracemark/engineering-report.md").is_file());
+    let on_disk: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(saved).unwrap()).unwrap();
+    assert_eq!(on_disk["schema_version"], 1);
 }

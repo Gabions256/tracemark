@@ -37,7 +37,7 @@ The change list already comes from git (`changes.rs`, ADR 0004). A second diff i
 - `tracemark review` always supplies its compare commit, so it does not follow the policy's `baseline` field. `tracemark guard` without `--base` does, and labels that `discovered`.
 - Patterns are case-sensitive. Gitignored untracked files other than the policy file are not listed. `assume-unchanged` and `skip-worktree` hide paths from a normal diff; those paths are an incomplete check, not a pass.
 - The check opens the index, so a damaged index can be recovered as on any other command. The decision does not read symbol tables.
-- Other repositories that use the action with `install: true` still download the published 0.5.0 binary. This repository's own review workflow does not: it builds the candidate and passes `install: false`.
+- Other repositories that use the action with `install: true` still download the published 0.5.0 binary. This repository's own review workflow does not: it builds the candidate and passes `install: false`. The action now runs `tracemark evidence` when that command exists, and `tracemark review --markdown` otherwise. Release 0.5.0 has no `evidence` command. See ADR 0014.
 
 ## When to revisit
 
